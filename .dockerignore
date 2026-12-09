@@ -6,5 +6,8 @@
 !models.sha256
 !fetch_phonon.py
 !phonon.files
+!phonon_engine.py
+!phonon-requirements.txt
+!phonon-constraints.txt
 **/__pycache__
 **/*.pyc

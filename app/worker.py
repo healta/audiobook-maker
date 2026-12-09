@@ -4,7 +4,7 @@ A book moves input -> in-progress -> output, so it is always in exactly one plac
 a crash cannot take the watcher down, and the GPU memory is free again when nothing is being narrated.
 """
 import json, logging, os, re, shutil, signal, subprocess, sys, time
-from . import __version__, dashboard, phonon, settings
+from . import __version__, dashboard, phonon, samples, settings
 from .job import read_json, safe_name, write_json
 from .readers import SUPPORTED
 
@@ -13,6 +13,7 @@ IGNORE = re.compile(r"^(\.|~|_)|\.(part|partial|crdownload|download|tmp|temp|fil
 HEARTBEAT = os.environ.get("HEARTBEAT", "/tmp/heartbeat")
 stopping = False
 child = None
+recorder = None
 current = None                               # folder of the book being narrated, for the dashboard
 
 
@@ -82,8 +83,9 @@ def claim(path):
     """input file -> job folder in in-progress"""
     name = os.path.basename(path); stem = safe_name(settings.strip_tags(os.path.splitext(name)[0]), 60)
     model = settings.model_for(name)                # the dashboard's choice at the moment the book is picked up, unless the file name says otherwise
+    chosen = settings.voice_for(name, model)
     folder = unique(os.path.join(settings.PROGRESS, stem)); os.makedirs(os.path.join(folder, "source"))
-    write_json(os.path.join(folder, "job.json"), dict(file=name, model=model, stage="claimed", attempts=0, added=time.strftime("%Y-%m-%d %H:%M:%S")))
+    write_json(os.path.join(folder, "job.json"), dict(file=name, model=model, chosen_voice=chosen, stage="claimed", attempts=0, added=time.strftime("%Y-%m-%d %H:%M:%S")))
     try: move(path, os.path.join(folder, "source", name))
     except OSError as e:
         shutil.rmtree(folder, ignore_errors=True); log.error("cannot move %s: %s (check the folder's permissions)", path, e); return None
@@ -92,7 +94,7 @@ def claim(path):
         try: os.rmdir(d)
         except OSError: break
         d = os.path.dirname(d)
-    log.info("picked up %s (%s)", name, settings.MODELS[model][1])
+    log.info("picked up %s (%s%s)", name, settings.MODELS[model][1], f", voice {chosen}" if chosen else "")
     return folder
 
 
@@ -120,6 +122,18 @@ def fail(folder, st, why):
 def pieces(folder): return sum(len(fs) for _, _, fs in os.walk(os.path.join(folder, "chunks")))
 
 
+def python_for_model(model):
+    """Phonon runs in Phonon's own Python (it needs a newer Transformers than Kokoro); everything else in this one"""
+    return phonon.PYTHON if model == "phonon" and not phonon.problem() else sys.executable
+
+
+def python_for(folder):
+    p = os.path.join(folder, "plan.json")
+    try: model = read_json(p if os.path.exists(p) else os.path.join(folder, "job.json")).get("model")
+    except (OSError, ValueError): model = None
+    return python_for_model(model)
+
+
 def run(folder, beat):
     """-> True when the job is over (finished or failed)"""
     global child
@@ -132,7 +146,7 @@ def run(folder, beat):
     err = os.path.join(folder, "error.txt")
     if os.path.exists(err): os.remove(err)
     with open(os.path.join(folder, "log.txt"), "a", encoding="utf-8") as lg:
-        child = subprocess.Popen([sys.executable, "-u", "-m", "app", "job", folder], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        child = subprocess.Popen([python_for(folder), "-u", "-m", "app", "job", folder], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
         os.set_blocking(child.stdout.fileno(), False); rest = b""
         while True:
             rc = child.poll(); data = child.stdout.read() or b""
@@ -184,10 +198,11 @@ def stop(*_):
     if child is not None:
         try: child.terminate()
         except OSError: pass
+    if recorder is not None: recorder.stop()
 
 
 def watch():
-    global current
+    global current, recorder
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", datefmt="%Y-%m-%d %H:%M:%S", stream=sys.stdout)
     signal.signal(signal.SIGTERM, stop); signal.signal(signal.SIGINT, stop); os.umask(0o002)
     try: settings.ensure()
@@ -202,7 +217,7 @@ def watch():
     trouble = phonon.problem()
     if trouble: log.warning("Phonon cannot be used here: %s; books meant for it are read by Kokoro", trouble)
     else: log.info("Phonon voices: male %s; female %s", ", ".join(pv["male"]) or "none", ", ".join(pv["female"]) or "none")
-    w = Watcher(); last = [0.0]
+    w = Watcher(); last = [0.0]; recorder = samples.Recorder(python_for_model)
     if dashboard.start(w.candidates, lambda: current): log.info("dashboard is on port %s of the container", os.environ.get("DASHBOARD_PORT") or 8080)
 
     def beat(folder=None):
@@ -218,13 +233,16 @@ def watch():
         try:
             if folder is None:
                 p = w.ready(c["settle_seconds"])
+                if p: recorder.busy()
                 folder = claim(p) if p else None
             if folder is not None:
-                current = folder; last[0] = 0; beat(folder); run(folder, beat); current = None; last[0] = 0; continue
+                recorder.busy(); current = folder; last[0] = 0; beat(folder); run(folder, beat); current = None; last[0] = 0; continue
         except Exception: log.exception("unexpected problem; carrying on")
         current = None
+        try: recorder.idle()
+        except Exception: log.exception("could not record the voice samples")
         beat()
         for _ in range(max(1, int(c["scan_every"]))):
             if stopping: break
             time.sleep(1); beat()
-    log.info("stopped; unfinished work continues at the next start"); return 0
+    recorder.stop(); log.info("stopped; unfinished work continues at the next start"); return 0

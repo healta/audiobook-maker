@@ -1,0 +1,3 @@
+# keep the PyTorch build that still runs on GTX 10-series cards, and the main Python's NumPy
+torch==2.7.1
+numpy==2.3.5

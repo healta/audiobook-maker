@@ -4,7 +4,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Audiobooks</title>
 <style>
-:root { color-scheme: light dark }
+:root { color-scheme: light dark; --on: #2d6cdf }
 body { font: 15px/1.45 system-ui, sans-serif; max-width: 60rem; margin: 1.5rem auto; padding: 0 1rem }
 h1 { font-size: 1.4rem; margin: 0 } h2 { font-size: 1.05rem; margin: 1.8rem 0 .3rem }
 table { border-collapse: collapse; width: 100% }
@@ -13,18 +13,26 @@ th { font-weight: 600; font-size: .85rem; opacity: .7 }
 td.n { white-space: nowrap; overflow-wrap: normal; font-variant-numeric: tabular-nums }
 progress { width: 7rem; vertical-align: middle; margin-right: .5rem }
 small, .none { opacity: .65 } #problem { color: #c33 }
-#switch { margin: 1rem 0 0; display: flex; flex-wrap: wrap; gap: .4rem 1rem; align-items: baseline }
-#models { display: inline-flex; flex-wrap: wrap; gap: .3rem 1rem } #switch label { white-space: nowrap } #switch input { margin: 0 .3rem 0 0 }
-@media (max-width: 40rem) { .wide { display: none } progress { width: 4rem } }
+button { font: inherit; font-size: .9rem; color: inherit; background: none; border: 1px solid #8886; border-radius: 3px; padding: .15rem .55rem; cursor: pointer }
+button[aria-pressed="true"] { background: var(--on); border-color: var(--on); color: #fff }
+button:disabled { opacity: .45; cursor: default }
+.row { display: flex; flex-wrap: wrap; align-items: baseline; gap: .35rem; margin: .45rem 0 }
+.row > b { min-width: 7.5rem; font-size: .85rem; opacity: .75 }
+.voice { display: inline-flex } .voice button:first-child { border-radius: 3px 0 0 3px } .voice .play { border-left: 0; border-radius: 0 3px 3px 0; padding: .15rem .4rem }
+@media (max-width: 40rem) { .wide { display: none } progress { width: 4rem } .row > b { min-width: 100% } }
 </style>
 <h1>Audiobooks</h1>
 <div id="problem" role="status"></div>
-<form id="switch"><strong>Model for the next book:</strong><span id="models"></span><small id="note"></small></form>
+
+<h2>Next book</h2>
+<div class="row"><b>Model</b><span id="models" class="row" style="margin:0"></span><small id="note"></small></div>
+<div id="voices"></div>
+<audio id="player" preload="none"></audio>
 
 <h2>In progress</h2>
 <table><thead><tr><th>Book<th>Model<th class="wide">Voice<th class="wide">Step<th>Progress<th>Time left</thead><tbody id="current"></tbody></table>
 <h2>Queued <span id="queued"></span></h2>
-<table><thead><tr><th>#<th>File<th>Model<th>Size</thead><tbody id="queue"></tbody></table>
+<table><thead><tr><th>#<th>File<th>Model<th class="wide">Voice<th>Size</thead><tbody id="queue"></tbody></table>
 <h2>Completed <span id="total"></span></h2>
 <table><thead><tr><th>Book<th>Model<th>Length<th class="wide">Voice<th>Finished</thead><tbody id="done"></tbody></table>
 <div id="failures" hidden>
@@ -37,6 +45,7 @@ small, .none { opacity: .65 } #problem { color: #c33 }
 const $ = id => document.getElementById(id);
 
 // every text goes in through textContent, so nothing inside a book's title can act as HTML
+function el(tag, text, props) { const e = document.createElement(tag); if (text != null) e.textContent = text; return Object.assign(e, props || {}); }
 function cell(value, cls) {
   const td = document.createElement("td");
   if (value instanceof Node) td.append(value); else td.textContent = value ?? "";
@@ -44,8 +53,8 @@ function cell(value, cls) {
   return td;
 }
 function book(title, author) {
-  const f = document.createDocumentFragment(), b = document.createElement("div"), s = document.createElement("small");
-  b.textContent = title; s.textContent = author; f.append(b); if (author) f.append(s);
+  const f = document.createDocumentFragment(), b = el("div", title), s = el("small", author);
+  f.append(b); if (author) f.append(s);
   return f;
 }
 function fill(id, rows, columns, empty) {
@@ -61,35 +70,59 @@ function time(s) {
 const date = t => new Date(t * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
 const size = b => b == null ? "" : b < 1e6 ? Math.max(1, Math.round(b / 1e3)) + " kB" : (b / 1e6).toFixed(1) + " MB";
 
-// the switch: built once, then only its checked state follows the server
-let busy = false, built = "";
-function models(d) {
-  const key = JSON.stringify(d.models);
-  if (key !== built) {
-    built = key;
-    $("models").replaceChildren(...d.models.map(m => {
-      const label = document.createElement("label"), input = document.createElement("input");
-      input.type = "radio"; input.name = "model"; input.value = m.id; input.disabled = !!m.problem;
-      label.append(input, m.name + (m.problem ? " (not available)" : ""));
-      if (m.problem) label.title = m.problem;
-      return label;
-    }));
-    const off = d.models.find(m => m.problem);
-    $("note").textContent = off ? `${off.short}: ${off.problem}` : "Books already started keep their model.";
-  }
-  if (!busy) for (const input of document.querySelectorAll("#models input")) input.checked = input.value === d.model;
-}
-$("switch").addEventListener("change", async e => {
+// ---- the model and voice buttons: rebuilt only when something about them changes, so a click is never lost
+let busy = false, built = "", playing = "";
+async function choose(body) {
   busy = true; $("problem").textContent = "";
   try {
-    const r = await fetch("model", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ model: e.target.value }), signal: AbortSignal.timeout(10000) });
+    const r = await fetch("choice", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(10000) });
     if (!r.ok) throw new Error(await r.text());
-  } catch (err) { $("problem").textContent = "The model could not be changed: " + (err.message || "no answer"); }
-  busy = false; refresh();
-});
+  } catch (err) { $("problem").textContent = "Could not change it: " + (err.message || "no answer"); }
+  busy = false; built = ""; refresh();
+}
+function play(model, voice, button) {
+  const p = $("player"), key = model + "/" + voice;
+  document.querySelectorAll(".play").forEach(b => b.textContent = "▶");
+  if (playing === key && !p.paused) { p.pause(); playing = ""; return; }
+  p.src = `samples/${encodeURIComponent(model)}/${encodeURIComponent(voice)}.mp3`; playing = key;
+  p.play().then(() => button.textContent = "■").catch(() => { $("problem").textContent = "The sample could not be played."; });
+}
+$("player").addEventListener("ended", () => { playing = ""; document.querySelectorAll(".play").forEach(b => b.textContent = "▶"); });
+
+function chooser(d) {
+  const key = JSON.stringify([d.model, d.models]);
+  if (key === built || busy) return;
+  built = key;
+  const current = d.models.find(m => m.id === d.model) || d.models[0];
+  $("models").replaceChildren(...d.models.map(m => {
+    const b = el("button", m.name + (m.problem ? " (not available)" : ""), { type: "button", disabled: !!m.problem, title: m.problem || "" });
+    b.setAttribute("aria-pressed", String(m.id === current.id)); b.onclick = () => choose({ model: m.id });
+    return b;
+  }));
+  const off = d.models.find(m => m.problem);
+  $("note").textContent = off ? `${off.short}: ${off.problem}` : "Books already started keep their model and voice.";
+
+  const rows = [], auto = el("button", "Automatic", { type: "button", title: "a voice of the author's gender, picked at random from config.yaml" });
+  auto.setAttribute("aria-pressed", String(current.voice === "auto")); auto.onclick = () => choose({ voice: "auto" });
+  const first = el("div", null, { className: "row" }); first.append(el("b", "Voice"), auto, el("small", "by the author's gender, or pick one:")); rows.push(first);
+  const groups = new Map();
+  for (const v of current.voices) {
+    const g = `${v.gender === "female" ? "Female" : v.gender === "male" ? "Male" : "Other"}, ${v.accent}`;
+    if (!groups.has(g)) groups.set(g, []);
+    const wrap = el("span", null, { className: "voice" }), b = el("button", v.name, { type: "button" });
+    b.setAttribute("aria-pressed", String(current.voice === v.name)); b.onclick = () => choose({ voice: v.name });
+    const p = el("button", playing === `${current.id}/${v.name}` ? "■" : "▶", { type: "button", className: "play", disabled: !v.sample,
+      title: v.sample ? "play a one-minute sample" : "the sample is recorded while no book is being read" });
+    p.setAttribute("aria-label", `play a sample of ${v.name}`); p.onclick = () => play(current.id, v.name, p);
+    wrap.append(b, p); groups.get(g).push(wrap);
+  }
+  for (const [g, list] of groups) { const r = el("div", null, { className: "row" }); r.append(el("b", g), ...list); rows.push(r); }
+  if (current.voices.length && !current.voices.some(v => v.sample)) rows.push(el("small", "Samples are recorded while no book is being read; their play buttons light up when they are ready."));
+  $("voices").replaceChildren(...rows);
+}
 
 function show(d) {
-  models(d);
+  chooser(d);
   const c = d.current;
   let rows = [];
   if (c) {
@@ -102,7 +135,7 @@ function show(d) {
     rows = [[cell(book(c.title, c.author)), cell(c.model, "n"), cell(c.voice, "wide"), cell(step, "wide"), cell(p, "n"), cell(left, "n")]];
   }
   fill("current", rows, 6, "Nothing right now. Put a book into the input folder.");
-  fill("queue", d.queue.map((q, i) => [cell(i + 1, "n"), cell(q.name + (q.resumes ? " (already started)" : "")), cell(q.model, "n"), cell(size(q.size), "n")]), 4, "No books waiting.");
+  fill("queue", d.queue.map((q, i) => [cell(i + 1, "n"), cell(q.name + (q.resumes ? " (already started)" : "")), cell(q.model, "n"), cell(q.voice || "automatic", "wide"), cell(size(q.size), "n")]), 5, "No books waiting.");
   fill("done", d.done.map(b => [cell(book(b.title, b.author)), cell(b.model, "n"), cell(b.length, "n"), cell(b.voice, "wide"), cell(date(b.when), "n")]), 5, "No finished books yet.");
   fill("failed", d.failed.map(f => [cell(f.name), cell(f.why), cell(date(f.when), "n wide")]), 3, "");
   $("failures").hidden = !d.failed.length;

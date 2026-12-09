@@ -121,6 +121,8 @@ class Job:
             if model == "phonon" or t["voice"] in settings.available_voices(): return t["voice"], "named in the file name"
             raise BookError(f"the file name asks for the voice '{t['voice']}', which does not exist")
         if t.get("voice"): log.warning("the file name asks for %s, a %s voice; %s reads this book, so its voice is picked as usual", t["voice"], settings.MODELS[t["voice_model"]][0], settings.MODELS[model][0])
+        chosen = self.state.get("chosen_voice")
+        if chosen and self.state.get("model", "kokoro") == model and chosen in settings.available_voices(model): return chosen, "chosen on the dashboard"
         if t.get("gender"): gender = t["gender"]
         pool = v.get(gender) or (v["male"] + v["female"])
         why = f"picked at random from the {gender} voices" + (" (file name)" if t.get("gender") else "") if v.get(gender) else "picked at random from all voices, because the author's gender is not known"

@@ -1,4 +1,4 @@
-"""python -m app [watch | check | voices | sample <voice> | preview <book> | health]"""
+"""python -m app [watch | check | voices | sample <voice> | samples <model> | preview <book> | health]"""
 import os, sys, time
 
 TEXT = "It was the best of times, it was the worst of times, it was the age of wisdom, it was the age of foolishness, it was the epoch of belief, it was the epoch of incredulity."
@@ -21,12 +21,8 @@ def check():
     trouble = phonon.problem()
     if trouble: print("Phonon cannot be used here:", trouble)
     else:
-        p = phonon.Synth(); voice = (settings.load()["phonon_voices"]["male"] + phonon_names())[0]
-        print("Phonon runs on", p.where)
-        p(TEXT, voice); t = time.time(); n = 0
-        for _ in range(3): n += len(p(TEXT, voice))
-        x = n / SR / (time.time() - t)
-        print(f"Phonon speed: {x:.1f}x real time (a 10-hour book takes about {10 / x:.1f} hours)")
+        import subprocess
+        sys.stdout.flush(); subprocess.run([phonon.PYTHON, "-I", phonon.ENGINE, "--speed", phonon.DIR])
     print("The next book is read by", settings.MODELS[settings.get_model()][1])
 
 
@@ -52,6 +48,9 @@ def sample(voice):
     T = [("p", "It is a truth universally acknowledged, that a single man in possession of a good fortune, must be in want of a wife."),
          ("p", "“My dear Mr. Bennet,” said his lady to him one day, “have you heard that Netherfield Park is let at last?”"), ("p", "Mr. Bennet replied that he had not.")]
     names = {v.lower(): v for v in phonon_names()}
+    if voice.lower() in names and os.path.realpath(sys.executable) != os.path.realpath(phonon.PYTHON) and not phonon.problem():
+        import subprocess
+        return subprocess.run([phonon.PYTHON, "-m", "app", "sample", voice], cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__)))).returncode     # Phonon's own Python
     if voice.lower() in names:
         voice = names[voice.lower()]; s = phonon.Synth(); L = Planner(phonon.Text())
     else:
@@ -88,6 +87,9 @@ def main(a):
     if cmd == "sample" and len(a) > 1: return sample(a[1])
     if cmd == "preview" and len(a) > 1: return preview(a[1])
     if cmd == "voices": return voices()
+    if cmd == "samples" and len(a) > 1:
+        from .samples import record
+        return record(a[1])
     print(__doc__); return 2
 
 

@@ -6,8 +6,8 @@ This project's own code is in `app/`. The image also contains the following, und
 |---|---|---|
 | [Kokoro-82M](https://huggingface.co/hexgrad/Kokoro-82M) model and voices (revision f3ff357) | the voices | Apache-2.0 |
 | [kokoro](https://github.com/hexgrad/kokoro), [misaki](https://github.com/hexgrad/misaki) | running the model, pronunciation | Apache-2.0 |
-| [Phonon 31M](https://huggingface.co/gradium/phonon-31m-en) model and [English voices](https://huggingface.co/gradium/phonon-voices) (Gradium) | the second voice model | Apache-2.0 |
-| [ptts](https://github.com/gradium-ai/xn-ptts) | running Phonon | MIT or Apache-2.0 |
+| [Phonon 31M](https://huggingface.co/gradium/phonon-31m-en) model, its [audio decoder](https://huggingface.co/gradium/phonon-mimi) and [English voices](https://huggingface.co/gradium/phonon-voices) (Gradium) | the second voice model | Apache-2.0 |
+| [Transformers](https://github.com/huggingface/transformers) 5.27 and its dependencies, in `/opt/phonon` | running Phonon | Apache-2.0 and others |
 | [phonemizer-fork](https://pypi.org/project/phonemizer-fork/) | pronunciation of unknown words | **GPL-3.0-or-later** |
 | [eSpeak NG](https://github.com/espeak-ng/espeak-ng) (through espeakng-loader) | pronunciation of unknown words | **GPL-3.0-or-later** |
 | [FFmpeg](https://ffmpeg.org) (Debian build) | building the audiobook file | **GPL-2.0-or-later** |

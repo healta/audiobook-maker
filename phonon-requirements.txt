@@ -1,0 +1,2 @@
+# Phonon's own Python (/opt/phonon); everything else comes from the main one
+transformers==5.27.0

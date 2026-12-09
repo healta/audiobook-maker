@@ -1,9 +1,9 @@
-"""A small web page: what is being narrated, what is waiting, what is finished, and a switch for which voice model reads
-the next book. Standard library only."""
+"""A small web page: what is being narrated, what is waiting, what is finished, and buttons for the voice model and the voice
+that read the next book, with a one-minute sample of every voice. Standard library only."""
 import json, logging, os, re, socketserver, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
-from . import __version__, phonon, settings
+from . import __version__, phonon, samples, settings
 
 log = logging.getLogger("dashboard")
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -81,9 +81,24 @@ def failed():
     return sorted(out, key=lambda x: -x["when"])[:SHOW]
 
 
+def voices(model):
+    """every voice of a model, with gender and accent, and whether its sample is recorded yet"""
+    out = []
+    if model == "phonon":
+        for name, v in phonon.voices().items():
+            out.append(dict(name=name, gender=v.get("gender") or "", accent="British" if v.get("locale") == "en-gb" else "American"))
+    else:
+        for name in settings.available_voices("kokoro"):
+            if settings.KOKORO_VOICE.fullmatch(name):
+                out.append(dict(name=name, gender="female" if name[1] == "f" else "male", accent="British" if name[0] == "b" else "American"))
+    for v in out: v["sample"] = os.path.exists(samples.path(model, v["name"]))
+    return sorted(out, key=lambda v: (v["gender"] != "female", v["accent"] != "American", v["name"].lower()))
+
+
 def models():
-    trouble = phonon.problem()
-    return [dict(id=k, name=n, short=s, problem=trouble if k == "phonon" else None) for k, (s, n) in settings.MODELS.items()]
+    trouble, choice = phonon.problem(), settings.get_choice()
+    return [dict(id=k, name=n, short=s, problem=trouble if k == "phonon" else None, voice=choice["voice"][k], voices=voices(k) if not (k == "phonon" and trouble) else [])
+            for k, (s, n) in settings.MODELS.items()]
 
 
 def state(candidates, current):
@@ -92,10 +107,11 @@ def state(candidates, current):
     for d in folders(settings.PROGRESS):
         if d == now or not os.path.exists(os.path.join(d, "job.json")) or not os.path.isdir(os.path.join(d, "source")): continue
         st = load(os.path.join(d, "job.json"))
-        waiting.append(dict(name=st.get("file") or os.path.basename(d), size=None, resumes=True, model=short(st.get("model"))))
+        waiting.append(dict(name=st.get("file") or os.path.basename(d), size=None, resumes=True, model=short(st.get("model")), voice=st.get("voice") or st.get("chosen_voice") or ""))
     for _, p, sig in candidates():
-        name = os.path.relpath(p, settings.INPUT).replace(os.sep, "/")
-        waiting.append(dict(name=name, size=sig[0], resumes=False, model=short(settings.model_for(os.path.basename(p)))))
+        name = os.path.relpath(p, settings.INPUT).replace(os.sep, "/"); base = os.path.basename(p); m = settings.model_for(base); t = settings.tags(base)
+        voice = t["voice"] if t.get("voice") and t.get("voice_model") == m else settings.voice_for(base, m) or ""
+        waiting.append(dict(name=name, size=sig[0], resumes=False, model=short(m), voice=voice))
     n, done = finished()
     return dict(version=__version__, time=time.time(), model=settings.get_model(), models=models(),
                 current=job(now) if now and os.path.isdir(now) else None, queue=waiting, done=done, done_total=n, failed=failed())
@@ -128,6 +144,12 @@ def handler(get_state):
             try:
                 if path == "/": self.answer(200, "text/html; charset=utf-8", page)
                 elif path == "/status.json": self.answer(200, "application/json", status())
+                elif m := re.fullmatch(r"/samples/(\w+)/([\w-]+)\.mp3", path):
+                    model, voice = m.groups()
+                    f = samples.path(model, voice) if model in settings.MODELS and voice in settings.available_voices(model) else None
+                    if f and os.path.exists(f):
+                        with open(f, "rb") as fh: self.answer(200, "audio/mpeg", fh.read(), cache="max-age=3600")
+                    else: self.answer(404, "text/plain", b"no such sample yet")
                 else: self.answer(404, "text/plain", b"not found")
             except (BrokenPipeError, ConnectionError, TimeoutError): pass
             except Exception:
@@ -136,30 +158,32 @@ def handler(get_state):
         do_HEAD = do_GET
 
         def do_POST(self):
-            """the model switch. Only this page may use it: browsers send another site's request with its own Origin,
+            """the model and voice buttons. Only this page may use them: browsers send another site's request with its own Origin,
             and a JSON body cannot be sent across sites without a preflight, which this server never answers"""
             try:
-                if self.path.split("?")[0] != "/model": return self.answer(404, "text/plain", b"not found")
+                if self.path.split("?")[0] != "/choice": return self.answer(404, "text/plain", b"not found")
                 if self.headers.get("Content-Type", "").split(";")[0].strip().lower() != "application/json": return self.answer(415, "text/plain", b"send JSON")
                 origin = self.headers.get("Origin")
                 if origin and urlsplit(origin).netloc != self.headers.get("Host"): return self.answer(403, "text/plain", b"not from this page")
                 n = int(self.headers.get("Content-Length") or 0)
                 if not 0 < n <= 200: return self.answer(400, "text/plain", b"bad request")
-                try: m = json.loads(self.rfile.read(n)).get("model")
+                try: body = json.loads(self.rfile.read(n)); m, v = body.get("model"), body.get("voice")
                 except (ValueError, AttributeError): return self.answer(400, "text/plain", b"bad request")
-                if m not in settings.MODELS: return self.answer(400, "text/plain", b"no such model")
+                if m is not None and m not in settings.MODELS: return self.answer(400, "text/plain", b"no such model")
                 if m == "phonon" and (trouble := phonon.problem()): return self.answer(409, "text/plain", trouble.encode())
-                settings.set_model(m); log.info("dashboard: the next book will be read by %s", settings.MODELS[m][1])
+                try: c = settings.set_choice(model=m, voice=None if v is None else str(v))
+                except ValueError as e: return self.answer(400, "text/plain", str(e).encode())
+                log.info("dashboard: the next book is read by %s, voice %s", settings.MODELS[c["model"]][1], c["voice"][c["model"]])
                 with lock: cache[0] = 0.0
-                self.answer(200, "application/json", json.dumps(dict(model=m)).encode())
+                self.answer(200, "application/json", json.dumps(c).encode())
             except (BrokenPipeError, ConnectionError, TimeoutError): pass
             except Exception:
                 log.exception("the dashboard could not change the model"); self.answer(500, "text/plain", b"error, see the log")
 
-        def answer(self, code, kind, body):
+        def answer(self, code, kind, body, cache="no-store"):
             self.send_response(code)
-            for k, v in (("Content-Type", kind), ("Content-Length", str(len(body))), ("Cache-Control", "no-store"), ("X-Content-Type-Options", "nosniff"),
-                         ("Content-Security-Policy", "default-src 'none'; connect-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; frame-ancestors 'self'; base-uri 'none'")): self.send_header(k, v)
+            for k, v in (("Content-Type", kind), ("Content-Length", str(len(body))), ("Cache-Control", cache), ("X-Content-Type-Options", "nosniff"),
+                         ("Content-Security-Policy", "default-src 'none'; connect-src 'self'; media-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; frame-ancestors 'self'; base-uri 'none'")): self.send_header(k, v)
             self.end_headers()
             if self.command != "HEAD": self.wfile.write(body)
 

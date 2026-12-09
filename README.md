@@ -1,7 +1,7 @@
 # audiobook-maker
 
 Drop an English book into a folder and get a finished audiobook back: one `.m4b` with chapters, cover and a report.
-It runs on its own hardware with one of two voice models: [Kokoro 82M](https://huggingface.co/hexgrad/Kokoro-82M) (GPU or CPU) or [Phonon 31M](https://huggingface.co/gradium/phonon-31m-en) (CPU). Nothing is uploaded; the only thing sent anywhere is the author's name, to Wikidata, to choose a male or female voice (this can be turned off).
+It runs on its own hardware with one of two voice models, [Kokoro 82M](https://huggingface.co/hexgrad/Kokoro-82M) or [Phonon 31M](https://huggingface.co/gradium/phonon-31m-en), on an NVIDIA GPU or the CPU. Nothing is uploaded; the only thing sent anywhere is the author's name, to Wikidata, to choose a male or female voice (this can be turned off).
 
 ## Folders
 
@@ -18,17 +18,20 @@ Everything lives in one folder, mounted as `/data`:
 
 | | Kokoro 82M | Phonon 31M |
 |---|---|---|
-| Runs on | the GPU if it works, otherwise the CPU | the CPU (needs AVX2, FMA and F16C; most processors since 2013 have them) |
+| Runs on | the GPU if it works, otherwise the CPU | the same |
 | Voices | 3 male, 3 female set in `config.yaml` (`voices`), 28 English in all | 3 male, 3 female set in `config.yaml` (`phonon_voices`), 25 English in all |
-| Pronunciation | its own dictionary, plus fixes for classic names and `lexicon.yaml` | its own; respellings in `lexicon.yaml` apply |
+| Pronunciation | its own dictionary, plus fixes for classic names and `lexicon.yaml` | its own; numbers are spelled out first; respellings in `lexicon.yaml` apply |
 | `speed` setting | yes | no |
 
-The switch at the top of the dashboard chooses the model for the next book that is picked up. A book already started keeps its model. A file name can also decide: `Emma [phonon].epub`, `Emma [kokoro].epub`, or a voice of either model, `Emma [bm_fable].epub` or `Emma [Hugh].epub`.
-If Phonon cannot run on the server, the switch says why and Kokoro reads the book.
+The buttons at the top of the dashboard choose the model and the voice for the next book that is picked up: *Automatic* picks a voice of the author's gender from `config.yaml`, or pick one voice. Each model remembers its own voice. A book already started keeps its model and voice. A file name can also decide, for that book only: `Emma [phonon].epub`, `Emma [kokoro].epub`, `Emma [female].epub`, or a voice of either model, `Emma [bm_fable].epub` or `Emma [Hugh].epub`.
+
+Every voice has a one-minute sample of the same text, with a play button next to it. The server records the samples itself while no book is being read, and keeps them in `config/samples`.
+
+Phonon needs a newer Hugging Face Transformers than Kokoro, so it has a Python of its own inside the image (`/opt/phonon`); Kokoro is not affected by it.
 
 ## Dashboard
 
-`http://your-server:30480` lists the book in progress with the time left, the queue, and the finished books, each with its model, and has the model switch. It is a single page without logins: anyone on your network can see it and flip the switch, nothing else, meant for your home network: do not forward its port to the internet. Change the port in `compose.yaml` (in both places), or switch the page off with `DASHBOARD_PORT: 0` under `environment`.
+`http://your-server:30480` lists the book in progress with the time left, the queue, and the finished books, each with its model and voice, and has the model and voice buttons and the samples. It is a single page without logins: anyone on your network can see it and change the next book's model and voice, nothing else. It is meant for your home network: do not forward its port to the internet. Change the port in `compose.yaml` (in both places), or switch the page off with `DASHBOARD_PORT: 0` under `environment`.
 
 ## Installing on TrueNAS (24.10 or 25.04)
 
