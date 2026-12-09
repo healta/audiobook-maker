@@ -1,7 +1,7 @@
 """Phonon 31M (Gradium), the second voice model. It reads plain text and runs through Hugging Face Transformers and PyTorch,
 on the GPU when one works. It needs a newer Transformers than Kokoro, so its books run in the image's second Python
 (/opt/phonon, see phonon_engine.py); Kokoro and its libraries are not involved."""
-import importlib.util, json, logging, os, re, time
+import gc, importlib.util, json, logging, os, re, time
 from .speech import MODELS, SR, Phonemizer
 
 log = logging.getLogger("phonon")
@@ -118,5 +118,8 @@ class Synth:
     def many(self, texts, voice, speed=1.0):
         """several pieces in one batch (much faster on a GPU than one by one). speed is a Kokoro setting and is not used here"""
         try: return self.engine.many(texts, self.names.get(voice.lower(), voice))
-        except self.torch.cuda.OutOfMemoryError:
-            self.torch.cuda.empty_cache(); raise MemoryError("the GPU ran out of memory")
+        except self.torch.cuda.OutOfMemoryError: pass
+        # only out here, after the error (which holds on to the failed attempt's tensors) is gone, can that memory be released;
+        # otherwise the smaller retry runs out of memory too
+        gc.collect(); self.torch.cuda.empty_cache()
+        raise MemoryError("the GPU ran out of memory")

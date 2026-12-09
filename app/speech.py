@@ -1,5 +1,5 @@
 """Text -> phonemes -> chunks -> audio (Kokoro-82M on the GPU, or on the CPU when there is no usable GPU)."""
-import json, logging, os, re, time
+import gc, json, logging, os, re, time
 import numpy as np
 from .lexicon import Lexicon
 
@@ -155,6 +155,6 @@ class Synth:
             try:
                 with self.torch.inference_mode(): w = self.model(ph, ref, speed)
                 return w.detach().cpu().numpy().astype(np.float32).reshape(-1)
-            except self.torch.cuda.OutOfMemoryError:
-                self.torch.cuda.empty_cache()
-                if attempt == 2: raise MemoryError("the GPU ran out of memory")
+            except self.torch.cuda.OutOfMemoryError: pass
+            gc.collect(); self.torch.cuda.empty_cache()             # outside the except: the error itself holds the failed attempt's memory
+        raise MemoryError("the GPU ran out of memory")

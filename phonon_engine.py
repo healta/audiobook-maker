@@ -44,10 +44,15 @@ class Engine:
                                                     processor_kwargs={"audio_prompt_latents": [self.voices[voice]] * len(parts)}).to(self.device)
         torch.manual_seed(4242)                                                     # the same text gives the same audio
         with torch.inference_mode(): out = self.model.generate(**inputs)
-        audio = self.processor.decode(out.audio_latents, out.audio_latents_mask)
-        if isinstance(audio, torch.Tensor): audio = [audio]
+        latents, mask = out.audio_latents, out.audio_latents_mask
+        del out, inputs
         joined = [[] for _ in texts]
-        for i, a in zip(owner, audio[:len(parts)]): joined[i].append(a.detach().float().cpu().reshape(-1))
+        # decoded one part at a time, each at its own length: turning a whole batch into 24 kHz audio at once needs far
+        # more memory than a 4 GB card has, and the decoder is quick anyway
+        for row, i in enumerate(owner):
+            n = int(mask[row].sum()) if mask is not None else latents.shape[1]
+            a = self.processor.decode(latents[row, :n])
+            joined[i].append((a[0] if isinstance(a, list) else a).detach().float().cpu().reshape(-1))
         return [torch.cat(x).numpy() if x else np.zeros(0, np.float32) for x in joined]
 
 

@@ -5,23 +5,24 @@
 <title>Audiobooks</title>
 <style>
 :root { color-scheme: light dark; --on: #2d6cdf }
-body { font: 15px/1.45 system-ui, sans-serif; max-width: 72rem; margin: 1.5rem auto; padding: 0 1rem }
-h1 { font-size: 1.4rem; margin: 0 } h2 { font-size: 1.05rem; margin: 1.8rem 0 .3rem }
+body { font: 17px/1.5 system-ui, sans-serif; max-width: min(104rem, 94vw); margin: 2rem auto; padding: 0 1rem }
+h1 { font-size: 1.8rem; margin: 0 } h2 { font-size: 1.25rem; margin: 2.2rem 0 .5rem }
 table { border-collapse: collapse; width: 100% }
-th, td { text-align: left; padding: .35rem .8rem .35rem 0; border-bottom: 1px solid #8884; vertical-align: top; overflow-wrap: anywhere }
-th { font-weight: 600; font-size: .85rem; opacity: .7 }
+th, td { text-align: left; padding: .6rem 1rem .6rem 0; border-bottom: 1px solid #8884; vertical-align: middle; overflow-wrap: anywhere }
+th { font-weight: 600; font-size: .9rem; opacity: .7 }
 td.n { white-space: nowrap; overflow-wrap: normal; font-variant-numeric: tabular-nums }
-td.act { white-space: nowrap; text-align: right; padding-right: 0 } td.act button + button { margin-left: .3rem }
-progress { width: 7rem; vertical-align: middle; margin-right: .5rem }
+td.act { white-space: nowrap; text-align: right; padding-right: 0 } td.act button + button { margin-left: .5rem }
+progress { width: 11rem; height: 1rem; vertical-align: middle; margin-right: .6rem }
 small, .none { opacity: .65 } #problem { color: #c33 }
-button { font: inherit; font-size: .85rem; color: inherit; background: none; border: 1px solid #8886; border-radius: 3px; padding: .1rem .45rem; cursor: pointer }
+button { font: inherit; font-size: 1rem; color: inherit; background: none; border: 1px solid #8886; border-radius: 5px; padding: .4rem .9rem; cursor: pointer; min-height: 2.4rem }
+button:hover:not(:disabled) { border-color: var(--on) }
 button[aria-pressed="true"] { background: var(--on); border-color: var(--on); color: #fff }
 button:disabled { opacity: .45; cursor: default }
 /* a label column, then the buttons; a row that is too long wraps under its first button, not under the label */
-.group { display: grid; grid-template-columns: 8rem 1fr; gap: .3rem .8rem; align-items: baseline; margin: .35rem 0 }
-.group > b { font-size: .85rem; opacity: .75 }
-.chips { display: flex; flex-wrap: wrap; align-items: baseline; gap: .3rem }
-.voice { display: inline-flex } .voice button:first-child { border-radius: 3px 0 0 3px } .voice .play { border-left: 0; border-radius: 0 3px 3px 0; padding: .1rem .3rem }
+.group { display: grid; grid-template-columns: 11rem 1fr; gap: .5rem 1.2rem; align-items: center; margin: .6rem 0 }
+.group > b { font-size: 1rem; opacity: .75 }
+.chips { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem }
+.voice { display: inline-flex } .voice button:first-child { border-radius: 5px 0 0 5px } .voice .play { border-left: 0; border-radius: 0 5px 5px 0; padding: .4rem .65rem }
 @media (max-width: 40rem) { .wide { display: none } progress { width: 4rem } .group { grid-template-columns: 1fr; gap: .2rem } }
 </style>
 <h1>Audiobooks</h1>
