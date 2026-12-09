@@ -77,6 +77,35 @@ class Worker(unittest.TestCase):
         self.assertEqual(worker.read_json(os.path.join(f, "job.json"))["attempts"], 0); self.assertTrue(os.path.exists(os.path.join(f, "source", "slow-book.txt")))
         worker.stopping = False; self.assertEqual(self.go(f), 1); self.assertIn("Ann Other - Book (Kokoro)/Book.m4b", self.files(settings.OUTPUT))
 
+    def test_pause_lets_the_next_book_start(self):
+        while not worker.requests.empty(): worker.requests.get_nowait()
+        self.put("slow-book.txt"); f = self.take(); job = os.path.basename(f)
+        threading.Timer(1.5, worker.act, ("pause", job)).start(); t = time.time()
+        self.assertFalse(worker.run(f, lambda f: None)); self.assertLess(time.time() - t, 20)
+        self.assertTrue(worker.paused(f)); self.assertEqual(worker.read_json(os.path.join(f, "job.json"))["attempts"], 0)
+        self.assertTrue(os.listdir(os.path.join(f, "chunks"))); self.assertIsNone(worker.next_job())          # paused books are skipped
+        self.put("ok-book.epub"); g = self.take(); self.assertEqual(worker.next_job(), g); self.go(g)
+        worker.act("resume", job); worker.handle_requests(); self.assertEqual(worker.next_job(), f)
+        self.assertEqual(self.go(f), 1); self.assertEqual(len([x for x in self.files(settings.OUTPUT) if x.endswith(".m4b")]), 2)
+
+    def test_cancel(self):
+        while not worker.requests.empty(): worker.requests.get_nowait()
+        self.put("slow-book.txt"); f = self.take()
+        threading.Timer(1.5, worker.act, ("cancel", os.path.basename(f))).start()
+        self.assertTrue(worker.run(f, lambda f: None)); self.assertFalse(os.path.exists(f))
+        self.put("ok-book.epub"); g = self.take(); worker.act("pause", os.path.basename(g)); worker.act("cancel", os.path.basename(g)); worker.handle_requests()
+        self.put("waiting.txt", sub="Austen"); worker.act("cancel-file", "Austen/waiting.txt"); worker.handle_requests()
+        self.assertFalse(os.path.exists(g)); self.assertEqual(os.listdir(settings.PROGRESS), [])
+        self.assertEqual(sorted(os.listdir(os.path.join(settings.OUTPUT, "_cancelled"))), ["ok-book.epub", "slow-book.txt", "waiting.txt"])
+
+    def test_requests_cannot_reach_outside(self):
+        self.put("x.txt"); os.makedirs(os.path.join(self.t, "secret")); open(os.path.join(self.t, "secret", "job.json"), "w").close()
+        for a, t in (("cancel", "../secret"), ("cancel", ".."), ("cancel", "a/b"), ("cancel-file", "../config/config.yaml"), ("cancel-file", "/etc/passwd"), ("pause", None), ("cancel-file", "")):
+            worker.act(a, t)
+        worker.handle_requests()
+        self.assertTrue(os.path.exists(os.path.join(self.t, "secret", "job.json"))); self.assertTrue(os.path.exists(os.path.join(settings.CONFIG, "config.yaml")))
+        self.assertEqual(os.listdir(settings.INPUT), ["x.txt"]); self.assertFalse(os.path.exists(os.path.join(settings.OUTPUT, "_cancelled")))
+
     def test_folders_on_different_datasets(self):
         real = os.rename
         def rename(a, b):

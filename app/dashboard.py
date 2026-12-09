@@ -34,7 +34,7 @@ def job(folder):
     if left is not None:
         try: left = max(0, left - (time.time() - os.path.getmtime(os.path.join(folder, "status.json"))))
         except OSError: pass
-    return dict(title=st.get("title") or st.get("file") or os.path.basename(folder), author=st.get("author", ""), voice=st.get("voice", ""), model=short(st.get("model")),
+    return dict(id=os.path.basename(folder), title=st.get("title") or st.get("file") or os.path.basename(folder), author=st.get("author", ""), voice=st.get("voice", ""), model=short(st.get("model")),
                 step=str(s.get("step", "starting")).split(" (")[0], percent=s.get("percent", 0), done=s.get("done", 0), total=s.get("total", 0), left=left,
                 speed=s.get("speed"), device=str(s.get("device") or "").split(":")[0].split(" ")[0])
 
@@ -86,11 +86,11 @@ def voices(model):
     out = []
     if model == "phonon":
         for name, v in phonon.voices().items():
-            out.append(dict(name=name, gender=v.get("gender") or "", accent="British" if v.get("locale") == "en-gb" else "American"))
+            out.append(dict(name=name, label=name, gender=v.get("gender") or "", accent="British" if v.get("locale") == "en-gb" else "American"))
     else:
         for name in settings.available_voices("kokoro"):
-            if settings.KOKORO_VOICE.fullmatch(name):
-                out.append(dict(name=name, gender="female" if name[1] == "f" else "male", accent="British" if name[0] == "b" else "American"))
+            if settings.KOKORO_VOICE.fullmatch(name):        # af_bella: American female "Bella"; the row's label says the rest
+                out.append(dict(name=name, label=name.split("_", 1)[1].capitalize(), gender="female" if name[1] == "f" else "male", accent="British" if name[0] == "b" else "American"))
     for v in out: v["sample"] = os.path.exists(samples.path(model, v["name"]))
     return sorted(out, key=lambda v: (v["gender"] != "female", v["accent"] != "American", v["name"].lower()))
 
@@ -106,12 +106,14 @@ def state(candidates, current):
     waiting = []
     for d in folders(settings.PROGRESS):
         if d == now or not os.path.exists(os.path.join(d, "job.json")) or not os.path.isdir(os.path.join(d, "source")): continue
-        st = load(os.path.join(d, "job.json"))
-        waiting.append(dict(name=st.get("file") or os.path.basename(d), size=None, resumes=True, model=short(st.get("model")), voice=st.get("voice") or st.get("chosen_voice") or ""))
+        st, s = load(os.path.join(d, "job.json")), load(os.path.join(d, "status.json"))
+        waiting.append(dict(id=os.path.basename(d), kind="job", name=st.get("title") or st.get("file") or os.path.basename(d), size=None, resumes=True, paused=os.path.exists(os.path.join(d, "paused")),
+                            percent=s.get("percent"), model=short(st.get("model")), voice=st.get("voice") or st.get("chosen_voice") or ""))
     for _, p, sig in candidates():
         name = os.path.relpath(p, settings.INPUT).replace(os.sep, "/"); base = os.path.basename(p); m = settings.model_for(base); t = settings.tags(base)
         voice = t["voice"] if t.get("voice") and t.get("voice_model") == m else settings.voice_for(base, m) or ""
-        waiting.append(dict(name=name, size=sig[0], resumes=False, model=short(m), voice=voice))
+        waiting.append(dict(id=name, kind="file", name=name, size=sig[0], resumes=False, paused=False, model=short(m), voice=voice))
+    waiting.sort(key=lambda q: q["paused"])                  # paused books wait at the end until they are resumed
     n, done = finished()
     return dict(version=__version__, time=time.time(), model=settings.get_model(), models=models(),
                 current=job(now) if now and os.path.isdir(now) else None, queue=waiting, done=done, done_total=n, failed=failed())
@@ -127,7 +129,10 @@ class Server(ThreadingHTTPServer):
     def handle_error(self, request, address): pass
 
 
-def handler(get_state):
+ACTIONS = {"job": ("pause", "resume", "cancel"), "file": ("cancel-file",)}
+
+
+def handler(get_state, act=None):
     with open(os.path.join(HERE, "dashboard.html"), "rb") as f: page = f.read()
     lock, cache = threading.Lock(), [0.0, b""]
 
@@ -161,7 +166,8 @@ def handler(get_state):
             """the model and voice buttons. Only this page may use them: browsers send another site's request with its own Origin,
             and a JSON body cannot be sent across sites without a preflight, which this server never answers"""
             try:
-                if self.path.split("?")[0] != "/choice": return self.answer(404, "text/plain", b"not found")
+                path = self.path.split("?")[0]
+                if path not in ("/choice", "/action"): return self.answer(404, "text/plain", b"not found")
                 if self.headers.get("Content-Type", "").split(";")[0].strip().lower() != "application/json": return self.answer(415, "text/plain", b"send JSON")
                 origin = self.headers.get("Origin")
                 if origin and urlsplit(origin).netloc != self.headers.get("Host"): return self.answer(403, "text/plain", b"not from this page")
@@ -169,6 +175,12 @@ def handler(get_state):
                 if not 0 < n <= 200: return self.answer(400, "text/plain", b"bad request")
                 try: body = json.loads(self.rfile.read(n)); m, v = body.get("model"), body.get("voice")
                 except (ValueError, AttributeError): return self.answer(400, "text/plain", b"bad request")
+                if path == "/action":                   # pause / resume / cancel: the worker carries it out within a second or two
+                    a, target = body.get("action"), body.get("id")
+                    if act is None or a not in ACTIONS["job"] + ACTIONS["file"] or not isinstance(target, str) or not 0 < len(target) <= 300: return self.answer(400, "text/plain", b"bad request")
+                    act(a, target); log.info("dashboard: %s %s", a, target)
+                    with lock: cache[0] = 0.0
+                    return self.answer(202, "application/json", b'{"ok": true}')
                 if m is not None and m not in settings.MODELS: return self.answer(400, "text/plain", b"no such model")
                 if m == "phonon" and (trouble := phonon.problem()): return self.answer(409, "text/plain", trouble.encode())
                 try: c = settings.set_choice(model=m, voice=None if v is None else str(v))
@@ -192,13 +204,13 @@ def handler(get_state):
     return Handler
 
 
-def start(candidates, current, port=None):
+def start(candidates, current, port=None, act=None):
     """runs beside the watcher; a problem here never stops the narration"""
     try:
         if port is None:
             port = int(os.environ.get("DASHBOARD_PORT") or 8080)
             if port == 0: return None
-        s = Server(("", port), handler(lambda: state(candidates, current)))
+        s = Server(("", port), handler(lambda: state(candidates, current), act))
     except (OSError, ValueError, OverflowError) as e:
         log.error("the dashboard could not start: %s", e); return None
     threading.Thread(target=s.serve_forever, name="dashboard", daemon=True).start()

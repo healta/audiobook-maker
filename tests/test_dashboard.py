@@ -43,7 +43,7 @@ class Dashboard(unittest.TestCase):
     def test_queue_is_in_reading_order(self):
         for i, n in enumerate(("input/second.txt", "input/Austen/first.epub", "input/.hidden.txt", "input/third.txt.part")): os.utime(self.put(n), (1000 - (i == 1) * 500,) * 2)
         self.current = self.job("now", step="x"); self.job("stopped", step="x")
-        self.assertEqual([(q["name"], q["resumes"]) for q in self.state()["queue"]], [("stopped.epub", True), ("Austen/first.epub", False), ("second.txt", False)])
+        self.assertEqual([(q["name"], q["resumes"]) for q in self.state()["queue"]], [("Emma", True), ("Austen/first.epub", False), ("second.txt", False)])
 
     def test_finished_and_failed(self):
         self.put("output/Jane Austen - Emma/Emma.m4b"); self.put("output/Jane Austen - Emma/report.txt", "Emma\nby Jane Austen, translated by Nobody\n\nLength     15:03:10, 55 chapters, 400 MB\nVoice      af_kore (picked at random)\nAuthor     x\n")

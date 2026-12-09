@@ -170,6 +170,7 @@ class Samples(Base):
         self.assertEqual([(v["name"], v["gender"], v["accent"], v["sample"]) for v in m["phonon"]["voices"]],
                          [("Everly", "female", "American", False), ("Elodie-Rose", "female", "British", False), ("Hugh", "male", "British", True)])
         self.assertEqual([v["name"] for v in m["kokoro"]["voices"]], ["af_heart", "am_michael", "bm_fable"])
+        self.assertEqual([v["label"] for v in m["kokoro"]["voices"]], ["Heart", "Michael", "Fable"])
 
 
 class Page(Base):
@@ -195,6 +196,15 @@ class Page(Base):
         self.assertEqual(settings.get_model(), "kokoro")
         with mock.patch.object(phonon, "problem", return_value="not in this image"):
             self.assertEqual(self.call("POST", "/choice", dict(model="phonon")), (409, b"not in this image"))
+
+    def test_actions_go_to_the_worker(self):
+        got = []; s = dashboard.start(worker.Watcher().candidates, lambda: None, port=0, act=lambda a, t: got.append((a, t))); self.addCleanup(s.server_close); self.addCleanup(s.shutdown)
+        def post(body):
+            c = http.client.HTTPConnection("127.0.0.1", s.server_address[1], timeout=5); c.request("POST", "/action", body=json.dumps(body).encode(), headers={"Content-Type": "application/json"})
+            r = c.getresponse(); r.read(); c.close(); return r.status
+        self.assertEqual([post(b) for b in (dict(action="pause", id="Emma"), dict(action="cancel-file", id="a/b.txt"), dict(action="delete", id="x"), dict(action="pause", id=""), dict(action="pause"))], [202, 202, 400, 400, 400])
+        self.assertEqual(got, [("pause", "Emma"), ("cancel-file", "a/b.txt")])
+        self.assertEqual(self.call("POST", "/action", dict(action="pause", id="Emma"))[0], 400)        # this page was started without a worker
 
     def test_sample_files(self):
         put(samples.path("phonon", "Hugh"), b"ID3 sample")

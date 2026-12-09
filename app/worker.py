@@ -3,7 +3,7 @@
 A book moves input -> in-progress -> output, so it is always in exactly one place. Each book runs in its own child process:
 a crash cannot take the watcher down, and the GPU memory is free again when nothing is being narrated.
 """
-import json, logging, os, re, shutil, signal, subprocess, sys, time
+import json, logging, os, queue, re, shutil, signal, subprocess, sys, time
 from . import __version__, dashboard, phonon, samples, settings
 from .job import read_json, safe_name, write_json
 from .readers import SUPPORTED
@@ -15,6 +15,8 @@ stopping = False
 child = None
 recorder = None
 current = None                               # folder of the book being narrated, for the dashboard
+requests = queue.Queue()                     # pause / resume / cancel from the dashboard, carried out by this thread only
+interrupt = None                             # "pause" or "cancel" for the book being narrated
 
 
 def unique(path):
@@ -122,6 +124,71 @@ def fail(folder, st, why):
 def pieces(folder): return sum(len(fs) for _, _, fs in os.walk(os.path.join(folder, "chunks")))
 
 
+# ------------------------------------------------------------ pause, resume and cancel (asked for on the dashboard)
+def paused(folder): return os.path.exists(os.path.join(folder, "paused"))
+
+
+def job_folder(job_id):
+    """an in-progress book named by its folder; None for anything else"""
+    if not isinstance(job_id, str) or not job_id or job_id.startswith(".") or "/" in job_id or "\\" in job_id: return None
+    d = os.path.join(settings.PROGRESS, job_id)
+    return d if os.path.isfile(os.path.join(d, "job.json")) else None
+
+
+def input_file(rel):
+    """a waiting book in the input folder, by its path there; None for anything outside it"""
+    if not isinstance(rel, str) or not rel: return None
+    base = os.path.realpath(settings.INPUT); p = os.path.realpath(os.path.join(base, rel))
+    return p if p.startswith(base + os.sep) and os.path.isfile(p) else None
+
+
+def cancel(folder):
+    """the book is not wanted any more: the original goes to output/_cancelled, the pieces made so far are deleted"""
+    try: name = read_json(os.path.join(folder, "job.json")).get("file") or ""
+    except (OSError, ValueError): name = ""
+    src = os.path.join(folder, "source", name)
+    if name and os.path.isfile(src): move(src, os.path.join(settings.OUTPUT, "_cancelled", name))
+    shutil.rmtree(folder, ignore_errors=True); log.info("cancelled: %s", name or os.path.basename(folder))
+
+
+def next_job():
+    """the book in in-progress to work on next (oldest first), skipping paused ones; None if there is none"""
+    jobs = sorted((os.path.join(settings.PROGRESS, d) for d in os.listdir(settings.PROGRESS) if os.path.exists(os.path.join(settings.PROGRESS, d, "job.json"))), key=lambda d: os.path.getmtime(os.path.join(d, "job.json")))
+    return next((j for j in jobs if os.path.exists(os.path.join(j, "source")) and not paused(j)), None)
+
+
+def act(action, target):
+    """for the dashboard (another thread): queue a request; returns at once"""
+    requests.put((action, target))
+
+
+def handle_requests(running=None):
+    """carry out the dashboard's requests. Pausing or cancelling the book being narrated stops its process; run() then
+    keeps its pieces (pause) or throws them away (cancel)"""
+    global interrupt
+    while True:
+        try: action, target = requests.get_nowait()
+        except queue.Empty: return
+        try:
+            if action == "cancel-file":
+                p = input_file(target)
+                if p: move(p, os.path.join(settings.OUTPUT, "_cancelled", os.path.basename(p))); log.info("cancelled before it started: %s", target)
+                continue
+            folder = job_folder(target)
+            if folder is None: continue
+            if action == "pause":
+                open(os.path.join(folder, "paused"), "w").close(); log.info("paused: %s", target)
+            elif action == "resume" and paused(folder):
+                os.remove(os.path.join(folder, "paused")); log.info("resumed: %s", target)
+            if action in ("pause", "cancel") and running and os.path.samefile(folder, running):
+                interrupt = action
+                if child is not None:
+                    try: child.terminate()
+                    except OSError: pass
+            elif action == "cancel": cancel(folder)
+        except OSError as e: log.error("could not %s %s: %s", action, target, e)
+
+
 def python_for_model(model):
     """Phonon runs in Phonon's own Python (it needs a newer Transformers than Kokoro); everything else in this one"""
     return phonon.PYTHON if model == "phonon" and not phonon.problem() else sys.executable
@@ -142,6 +209,7 @@ def run(folder, beat):
         p = os.path.join(folder, "job.json"); os.replace(p, p + ".damaged")
         log.error("%s has a damaged job.json; leaving the folder alone", folder); return False
     if st.get("stage") == "done": finish(folder, st); return True
+    if paused(folder): return False
     before = pieces(folder); st["attempts"] = st.get("attempts", 0) + 1; write_json(os.path.join(folder, "job.json"), st)
     err = os.path.join(folder, "error.txt")
     if os.path.exists(err): os.remove(err)
@@ -153,11 +221,16 @@ def run(folder, beat):
             rest += data
             while b"\n" in rest:
                 line, rest = rest.split(b"\n", 1); s = line.decode("utf-8", "replace"); lg.write(s + "\n"); lg.flush(); print(s, flush=True)
-            beat(folder)
+            beat(folder); handle_requests(folder)
             if rc is not None and not data: break
             time.sleep(0.5)
     child.stdout.close(); child = None
     st = read_json(os.path.join(folder, "job.json"))
+    global interrupt
+    what, interrupt = interrupt, None
+    if what == "cancel": cancel(folder); return True
+    if what == "pause" and not (rc == 0 and st.get("stage") == "done"):
+        st["attempts"] -= 1; write_json(os.path.join(folder, "job.json"), st); return False      # its pieces stay; the next book starts
     if stopping:
         st["attempts"] -= 1; write_json(os.path.join(folder, "job.json"), st); return False       # being stopped is not the book's fault
     if rc == 0 and st.get("stage") == "done": finish(folder, st); return True
@@ -218,7 +291,7 @@ def watch():
     if trouble: log.warning("Phonon cannot be used here: %s; books meant for it are read by Kokoro", trouble)
     else: log.info("Phonon voices: male %s; female %s", ", ".join(pv["male"]) or "none", ", ".join(pv["female"]) or "none")
     w = Watcher(); last = [0.0]; recorder = samples.Recorder(python_for_model)
-    if dashboard.start(w.candidates, lambda: current): log.info("dashboard is on port %s of the container", os.environ.get("DASHBOARD_PORT") or 8080)
+    if dashboard.start(w.candidates, lambda: current, act=act): log.info("dashboard is on port %s of the container", os.environ.get("DASHBOARD_PORT") or 8080)
 
     def beat(folder=None):
         if time.time() - last[0] < 5: return
@@ -227,9 +300,8 @@ def watch():
         overview(folder, len([1 for _, p, _ in w.candidates()]))
 
     while not stopping:
-        c = settings.load()
-        jobs = sorted((os.path.join(settings.PROGRESS, d) for d in os.listdir(settings.PROGRESS) if os.path.exists(os.path.join(settings.PROGRESS, d, "job.json"))), key=lambda d: os.path.getmtime(os.path.join(d, "job.json")))
-        folder = next((j for j in jobs if os.path.exists(os.path.join(j, "source")) ), None)
+        c = settings.load(); handle_requests()
+        folder = next_job()
         try:
             if folder is None:
                 p = w.ready(c["settle_seconds"])
@@ -243,6 +315,6 @@ def watch():
         except Exception: log.exception("could not record the voice samples")
         beat()
         for _ in range(max(1, int(c["scan_every"]))):
-            if stopping: break
+            if stopping or not requests.empty(): break
             time.sleep(1); beat()
     recorder.stop(); log.info("stopped; unfinished work continues at the next start"); return 0

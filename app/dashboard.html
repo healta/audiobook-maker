@@ -5,34 +5,37 @@
 <title>Audiobooks</title>
 <style>
 :root { color-scheme: light dark; --on: #2d6cdf }
-body { font: 15px/1.45 system-ui, sans-serif; max-width: 60rem; margin: 1.5rem auto; padding: 0 1rem }
+body { font: 15px/1.45 system-ui, sans-serif; max-width: 72rem; margin: 1.5rem auto; padding: 0 1rem }
 h1 { font-size: 1.4rem; margin: 0 } h2 { font-size: 1.05rem; margin: 1.8rem 0 .3rem }
 table { border-collapse: collapse; width: 100% }
 th, td { text-align: left; padding: .35rem .8rem .35rem 0; border-bottom: 1px solid #8884; vertical-align: top; overflow-wrap: anywhere }
 th { font-weight: 600; font-size: .85rem; opacity: .7 }
 td.n { white-space: nowrap; overflow-wrap: normal; font-variant-numeric: tabular-nums }
+td.act { white-space: nowrap; text-align: right; padding-right: 0 } td.act button + button { margin-left: .3rem }
 progress { width: 7rem; vertical-align: middle; margin-right: .5rem }
 small, .none { opacity: .65 } #problem { color: #c33 }
-button { font: inherit; font-size: .9rem; color: inherit; background: none; border: 1px solid #8886; border-radius: 3px; padding: .15rem .55rem; cursor: pointer }
+button { font: inherit; font-size: .85rem; color: inherit; background: none; border: 1px solid #8886; border-radius: 3px; padding: .1rem .45rem; cursor: pointer }
 button[aria-pressed="true"] { background: var(--on); border-color: var(--on); color: #fff }
 button:disabled { opacity: .45; cursor: default }
-.row { display: flex; flex-wrap: wrap; align-items: baseline; gap: .35rem; margin: .45rem 0 }
-.row > b { min-width: 7.5rem; font-size: .85rem; opacity: .75 }
-.voice { display: inline-flex } .voice button:first-child { border-radius: 3px 0 0 3px } .voice .play { border-left: 0; border-radius: 0 3px 3px 0; padding: .15rem .4rem }
-@media (max-width: 40rem) { .wide { display: none } progress { width: 4rem } .row > b { min-width: 100% } }
+/* a label column, then the buttons; a row that is too long wraps under its first button, not under the label */
+.group { display: grid; grid-template-columns: 8rem 1fr; gap: .3rem .8rem; align-items: baseline; margin: .35rem 0 }
+.group > b { font-size: .85rem; opacity: .75 }
+.chips { display: flex; flex-wrap: wrap; align-items: baseline; gap: .3rem }
+.voice { display: inline-flex } .voice button:first-child { border-radius: 3px 0 0 3px } .voice .play { border-left: 0; border-radius: 0 3px 3px 0; padding: .1rem .3rem }
+@media (max-width: 40rem) { .wide { display: none } progress { width: 4rem } .group { grid-template-columns: 1fr; gap: .2rem } }
 </style>
 <h1>Audiobooks</h1>
 <div id="problem" role="status"></div>
 
 <h2>Next book</h2>
-<div class="row"><b>Model</b><span id="models" class="row" style="margin:0"></span><small id="note"></small></div>
+<div class="group"><b>Model</b><div class="chips"><span id="models" class="chips"></span><small id="note"></small></div></div>
 <div id="voices"></div>
 <audio id="player" preload="none"></audio>
 
 <h2>In progress</h2>
-<table><thead><tr><th>Book<th>Model<th class="wide">Voice<th class="wide">Step<th>Progress<th>Time left</thead><tbody id="current"></tbody></table>
+<table><thead><tr><th>Book<th>Model<th class="wide">Voice<th class="wide">Step<th>Progress<th>Time left<th></thead><tbody id="current"></tbody></table>
 <h2>Queued <span id="queued"></span></h2>
-<table><thead><tr><th>#<th>File<th>Model<th class="wide">Voice<th>Size</thead><tbody id="queue"></tbody></table>
+<table><thead><tr><th>#<th>File<th>Model<th class="wide">Voice<th>Size<th></thead><tbody id="queue"></tbody></table>
 <h2>Completed <span id="total"></span></h2>
 <table><thead><tr><th>Book<th>Model<th>Length<th class="wide">Voice<th>Finished</thead><tbody id="done"></tbody></table>
 <div id="failures" hidden>
@@ -70,15 +73,39 @@ function time(s) {
 const date = t => new Date(t * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
 const size = b => b == null ? "" : b < 1e6 ? Math.max(1, Math.round(b / 1e3)) + " kB" : (b / 1e6).toFixed(1) + " MB";
 
+async function post(url, body, what) {
+  $("problem").textContent = "";
+  try {
+    const r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(10000) });
+    if (!r.ok) throw new Error(await r.text());
+    return true;
+  } catch (err) { $("problem").textContent = `Could not ${what}: ` + (err.message || "no answer"); return false; }
+}
+
+// ---- pause, resume, cancel: the server carries them out within a second or two
+const pending = new Set();
+function actions(item, kind) {
+  const td = cell("", "act");
+  const add = (label, action, confirmText) => {
+    const b = el("button", label, { type: "button", disabled: pending.has(item.id) });
+    b.onclick = async () => {
+      if (confirmText && !confirm(confirmText)) return;
+      pending.add(item.id); b.disabled = true;
+      await post("action", { action, id: item.id }, action.replace("-file", "") + " it");
+      setTimeout(() => { pending.delete(item.id); refresh(); }, 1500);
+    };
+    td.append(b);
+  };
+  const gone = `Cancel "${item.title || item.name}"? The book file moves to output/_cancelled` + (kind === "file" ? "." : "; what was narrated so far is deleted.");
+  if (kind === "file") add("Cancel", "cancel-file", gone);
+  else { add(item.paused ? "Resume" : "Pause", item.paused ? "resume" : "pause"); add("Cancel", "cancel", gone); }
+  return td;
+}
+
 // ---- the model and voice buttons: rebuilt only when something about them changes, so a click is never lost
 let busy = false, built = "", playing = "";
 async function choose(body) {
-  busy = true; $("problem").textContent = "";
-  try {
-    const r = await fetch("choice", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(10000) });
-    if (!r.ok) throw new Error(await r.text());
-  } catch (err) { $("problem").textContent = "Could not change it: " + (err.message || "no answer"); }
-  busy = false; built = ""; refresh();
+  busy = true; await post("choice", body, "change it"); busy = false; built = ""; refresh();
 }
 function play(model, voice, button) {
   const p = $("player"), key = model + "/" + voice;
@@ -89,6 +116,11 @@ function play(model, voice, button) {
 }
 $("player").addEventListener("ended", () => { playing = ""; document.querySelectorAll(".play").forEach(b => b.textContent = "▶"); });
 
+function group(label, ...items) {
+  const g = el("div", null, { className: "group" }), chips = el("div", null, { className: "chips" });
+  chips.append(...items); g.append(el("b", label), chips);
+  return g;
+}
 function chooser(d) {
   const key = JSON.stringify([d.model, d.models]);
   if (key === built || busy) return;
@@ -102,21 +134,20 @@ function chooser(d) {
   const off = d.models.find(m => m.problem);
   $("note").textContent = off ? `${off.short}: ${off.problem}` : "Books already started keep their model and voice.";
 
-  const rows = [], auto = el("button", "Automatic", { type: "button", title: "a voice of the author's gender, picked at random from config.yaml" });
+  const auto = el("button", "Automatic", { type: "button", title: "a voice of the author's gender, picked at random from config.yaml" });
   auto.setAttribute("aria-pressed", String(current.voice === "auto")); auto.onclick = () => choose({ voice: "auto" });
-  const first = el("div", null, { className: "row" }); first.append(el("b", "Voice"), auto, el("small", "by the author's gender, or pick one:")); rows.push(first);
-  const groups = new Map();
+  const rows = [group("Voice", auto, el("small", "by the author's gender, or pick one:"))], groups = new Map();
   for (const v of current.voices) {
     const g = `${v.gender === "female" ? "Female" : v.gender === "male" ? "Male" : "Other"}, ${v.accent}`;
     if (!groups.has(g)) groups.set(g, []);
-    const wrap = el("span", null, { className: "voice" }), b = el("button", v.name, { type: "button" });
+    const wrap = el("span", null, { className: "voice" }), b = el("button", v.label || v.name, { type: "button", title: v.name });
     b.setAttribute("aria-pressed", String(current.voice === v.name)); b.onclick = () => choose({ voice: v.name });
     const p = el("button", playing === `${current.id}/${v.name}` ? "■" : "▶", { type: "button", className: "play", disabled: !v.sample,
       title: v.sample ? "play a one-minute sample" : "the sample is recorded while no book is being read" });
     p.setAttribute("aria-label", `play a sample of ${v.name}`); p.onclick = () => play(current.id, v.name, p);
     wrap.append(b, p); groups.get(g).push(wrap);
   }
-  for (const [g, list] of groups) { const r = el("div", null, { className: "row" }); r.append(el("b", g), ...list); rows.push(r); }
+  for (const [g, list] of groups) rows.push(group(g, ...list));
   if (current.voices.length && !current.voices.some(v => v.sample)) rows.push(el("small", "Samples are recorded while no book is being read; their play buttons light up when they are ready."));
   $("voices").replaceChildren(...rows);
 }
@@ -132,10 +163,11 @@ function show(d) {
     left.append(c.left == null ? "" : time(c.left));
     if (c.left >= 60) { at.textContent = "around " + new Date((d.time + c.left) * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }); left.append(document.createElement("br"), at); }
     const step = c.step + (c.device && c.speed ? ` on ${c.device}, ${c.speed}x` : "");
-    rows = [[cell(book(c.title, c.author)), cell(c.model, "n"), cell(c.voice, "wide"), cell(step, "wide"), cell(p, "n"), cell(left, "n")]];
+    rows = [[cell(book(c.title, c.author)), cell(c.model, "n"), cell(c.voice, "wide"), cell(step, "wide"), cell(p, "n"), cell(left, "n"), actions(c, "job")]];
   }
-  fill("current", rows, 6, "Nothing right now. Put a book into the input folder.");
-  fill("queue", d.queue.map((q, i) => [cell(i + 1, "n"), cell(q.name + (q.resumes ? " (already started)" : "")), cell(q.model, "n"), cell(q.voice || "automatic", "wide"), cell(size(q.size), "n")]), 5, "No books waiting.");
+  fill("current", rows, 7, "Nothing right now. Put a book into the input folder.");
+  fill("queue", d.queue.map((q, i) => [cell(i + 1, "n"), cell(q.name + (q.paused ? ` (paused${q.percent ? " at " + Math.floor(q.percent) + "%" : ""})` : q.resumes ? " (already started)" : "")),
+    cell(q.model, "n"), cell(q.voice || "automatic", "wide"), cell(size(q.size), "n"), actions(q, q.kind)]), 6, "No books waiting.");
   fill("done", d.done.map(b => [cell(book(b.title, b.author)), cell(b.model, "n"), cell(b.length, "n"), cell(b.voice, "wide"), cell(date(b.when), "n")]), 5, "No finished books yet.");
   fill("failed", d.failed.map(f => [cell(f.name), cell(f.why), cell(date(f.when), "n wide")]), 3, "");
   $("failures").hidden = !d.failed.length;

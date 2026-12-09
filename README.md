@@ -25,13 +25,15 @@ Everything lives in one folder, mounted as `/data`:
 
 The buttons at the top of the dashboard choose the model and the voice for the next book that is picked up: *Automatic* picks a voice of the author's gender from `config.yaml`, or pick one voice. Each model remembers its own voice. A book already started keeps its model and voice. A file name can also decide, for that book only: `Emma [phonon].epub`, `Emma [kokoro].epub`, `Emma [female].epub`, or a voice of either model, `Emma [bm_fable].epub` or `Emma [Hugh].epub`.
 
+*Pause* on the book being read stops it and lets the next book in the queue start; *Resume* puts it back in line, and it carries on where it stopped. *Cancel* takes a book in progress, paused or waiting out of the queue: the book file goes to `output/_cancelled`, and what was narrated so far is deleted.
+
 Every voice has a one-minute sample of the same text, with a play button next to it. The server records the samples itself while no book is being read, and keeps them in `config/samples`.
 
 Phonon needs a newer Hugging Face Transformers than Kokoro, so it has a Python of its own inside the image (`/opt/phonon`); Kokoro is not affected by it.
 
 ## Dashboard
 
-`http://your-server:30480` lists the book in progress with the time left, the queue, and the finished books, each with its model and voice, and has the model and voice buttons and the samples. It is a single page without logins: anyone on your network can see it and change the next book's model and voice, nothing else. It is meant for your home network: do not forward its port to the internet. Change the port in `compose.yaml` (in both places), or switch the page off with `DASHBOARD_PORT: 0` under `environment`.
+`http://your-server:30480` lists the book in progress with the time left, the queue, and the finished books, each with its model and voice, and has the model and voice buttons, the samples, and Pause, Resume and Cancel. It is a single page without logins: anyone on your network can see it, change the next book's model and voice, and pause or cancel books (cancelled books are moved, never deleted). It is meant for your home network: do not forward its port to the internet. Change the port in `compose.yaml` (in both places), or switch the page off with `DASHBOARD_PORT: 0` under `environment`.
 
 ## Installing on TrueNAS (24.10 or 25.04)
 
