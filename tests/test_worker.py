@@ -49,7 +49,7 @@ class Worker(unittest.TestCase):
     def test_success_and_same_book_again(self):
         for _ in range(2):
             self.put("ok-book.epub"); self.assertEqual(self.go(self.take()), 1)
-        self.assertEqual(self.files(settings.OUTPUT), ["Ann Other - Book (2)/Book.m4b", "Ann Other - Book (2)/original.epub", "Ann Other - Book/Book.m4b", "Ann Other - Book/original.epub"])
+        self.assertEqual(self.files(settings.OUTPUT), ["Ann Other - Book (Kokoro) (2)/Book.m4b", "Ann Other - Book (Kokoro) (2)/original.epub", "Ann Other - Book (Kokoro)/Book.m4b", "Ann Other - Book (Kokoro)/original.epub"])
         self.assertEqual((os.listdir(settings.INPUT), os.listdir(settings.PROGRESS)), ([], []))
 
     def test_unusable_book_is_not_retried(self):
@@ -62,20 +62,20 @@ class Worker(unittest.TestCase):
         self.put("crash-book.txt"); self.assertEqual(self.go(self.take()), 3); self.assertIn("_failed/crash-book/why.txt", self.files(settings.OUTPUT))
 
     def test_crashes_with_progress_keep_going(self):
-        self.put("flaky-book.txt"); self.assertEqual(self.go(self.take()), 5); self.assertIn("Ann Other - Book/Book.m4b", self.files(settings.OUTPUT))
+        self.put("flaky-book.txt"); self.assertEqual(self.go(self.take()), 5); self.assertIn("Ann Other - Book (Kokoro)/Book.m4b", self.files(settings.OUTPUT))
 
     def test_server_trouble_waits(self):
         self.put("disk-book.txt"); worker_range = worker.range if hasattr(worker, "range") else range
         worker.range = lambda n: worker_range(1)
         try: self.assertEqual(self.go(self.take()), 5)
         finally: del worker.range
-        self.assertIn("Ann Other - Book/Book.m4b", self.files(settings.OUTPUT))
+        self.assertIn("Ann Other - Book (Kokoro)/Book.m4b", self.files(settings.OUTPUT))
 
     def test_stop_and_resume(self):
         self.put("slow-book.txt"); f = self.take(); threading.Timer(1.5, worker.stop).start(); t = time.time()
         self.assertFalse(worker.run(f, lambda f: None)); self.assertLess(time.time() - t, 20)
         self.assertEqual(worker.read_json(os.path.join(f, "job.json"))["attempts"], 0); self.assertTrue(os.path.exists(os.path.join(f, "source", "slow-book.txt")))
-        worker.stopping = False; self.assertEqual(self.go(f), 1); self.assertIn("Ann Other - Book/Book.m4b", self.files(settings.OUTPUT))
+        worker.stopping = False; self.assertEqual(self.go(f), 1); self.assertIn("Ann Other - Book (Kokoro)/Book.m4b", self.files(settings.OUTPUT))
 
     def test_folders_on_different_datasets(self):
         real = os.rename
@@ -87,7 +87,7 @@ class Worker(unittest.TestCase):
             self.put("ok-book.epub"); self.put("bad-book.epub")
             while (f := self.take()): self.go(f)
         self.assertEqual((os.listdir(settings.INPUT), os.listdir(settings.PROGRESS)), ([], []))
-        out = self.files(settings.OUTPUT); self.assertIn("Ann Other - Book/Book.m4b", out); self.assertIn("_failed/bad-book/bad-book.epub", out); self.assertFalse([x for x in out if ".incoming" in x])
+        out = self.files(settings.OUTPUT); self.assertIn("Ann Other - Book (Kokoro)/Book.m4b", out); self.assertIn("_failed/bad-book/bad-book.epub", out); self.assertFalse([x for x in out if ".incoming" in x])
 
     def test_half_copied_file_waits(self):
         w = worker.Watcher(); self.put("ok-book.epub", "a"); self.assertIsNone(w.ready(0.3)); time.sleep(0.4); self.put("ok-book.epub", "ab"); self.assertIsNone(w.ready(0.3))

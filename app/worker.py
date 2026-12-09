@@ -4,8 +4,8 @@ A book moves input -> in-progress -> output, so it is always in exactly one plac
 a crash cannot take the watcher down, and the GPU memory is free again when nothing is being narrated.
 """
 import json, logging, os, re, shutil, signal, subprocess, sys, time
-from . import __version__, dashboard, settings
-from .job import TAG, read_json, safe_name, write_json
+from . import __version__, dashboard, phonon, settings
+from .job import read_json, safe_name, write_json
 from .readers import SUPPORTED
 
 log = logging.getLogger("worker")
@@ -80,9 +80,10 @@ class Watcher:
 
 def claim(path):
     """input file -> job folder in in-progress"""
-    name = os.path.basename(path); stem = safe_name(TAG.sub("", os.path.splitext(name)[0]), 60)
+    name = os.path.basename(path); stem = safe_name(settings.strip_tags(os.path.splitext(name)[0]), 60)
+    model = settings.model_for(name)                # the dashboard's choice at the moment the book is picked up, unless the file name says otherwise
     folder = unique(os.path.join(settings.PROGRESS, stem)); os.makedirs(os.path.join(folder, "source"))
-    write_json(os.path.join(folder, "job.json"), dict(file=name, stage="claimed", attempts=0, added=time.strftime("%Y-%m-%d %H:%M:%S")))
+    write_json(os.path.join(folder, "job.json"), dict(file=name, model=model, stage="claimed", attempts=0, added=time.strftime("%Y-%m-%d %H:%M:%S")))
     try: move(path, os.path.join(folder, "source", name))
     except OSError as e:
         shutil.rmtree(folder, ignore_errors=True); log.error("cannot move %s: %s (check the folder's permissions)", path, e); return None
@@ -91,7 +92,7 @@ def claim(path):
         try: os.rmdir(d)
         except OSError: break
         d = os.path.dirname(d)
-    log.info("picked up %s", name)
+    log.info("picked up %s (%s)", name, settings.MODELS[model][1])
     return folder
 
 
@@ -102,7 +103,8 @@ def finish(folder, st):
         src = os.path.join(folder, "source", st["file"])
         if os.path.exists(src): move(src, os.path.join(res, "original" + os.path.splitext(st["file"])[1].lower()))
     if plan["cover"]: shutil.copyfile(os.path.join(folder, plan["cover"]), os.path.join(res, plan["cover"]))
-    dst = move(res, os.path.join(settings.OUTPUT, safe_name(f"{plan['author']} - {plan['title']}", 150)))
+    short = settings.MODELS.get(plan.get("model", "kokoro"), settings.MODELS["kokoro"])[0]
+    dst = move(res, os.path.join(settings.OUTPUT, safe_name(f"{plan['author']} - {plan['title']}", 140) + f" ({short})"))
     shutil.rmtree(folder, ignore_errors=True); log.info("finished: %s", dst)
 
 
@@ -194,8 +196,12 @@ def watch():
         log.error("give the user this container runs as (%s) write access to that folder, then restart", f"{os.getuid()}:{os.getgid()}" if hasattr(os, "getuid") else "?"); return 1
     for d in (settings.INPUT, settings.OUTPUT, settings.PROGRESS):
         if not os.access(d, os.W_OK): log.error("cannot write to %s; check its permissions", d); return 1
-    c = settings.load(); v = c["voices"]
-    log.info("audiobook-maker %s is watching %s (male voices: %s; female voices: %s)", __version__, settings.INPUT, ", ".join(v["male"]) or "none", ", ".join(v["female"]) or "none")
+    c = settings.load(); v, pv = c["voices"], c["phonon_voices"]
+    log.info("audiobook-maker %s is watching %s; the next book is read by %s", __version__, settings.INPUT, settings.MODELS[settings.get_model()][1])
+    log.info("Kokoro voices: male %s; female %s", ", ".join(v["male"]) or "none", ", ".join(v["female"]) or "none")
+    trouble = phonon.problem()
+    if trouble: log.warning("Phonon cannot be used here: %s; books meant for it are read by Kokoro", trouble)
+    else: log.info("Phonon voices: male %s; female %s", ", ".join(pv["male"]) or "none", ", ".join(pv["female"]) or "none")
     w = Watcher(); last = [0.0]
     if dashboard.start(w.candidates, lambda: current): log.info("dashboard is on port %s of the container", os.environ.get("DASHBOARD_PORT") or 8080)
 

@@ -6,7 +6,7 @@ on:
   push:
     branches: [main]
     tags: ["v*"]
-    paths: ["app/**", "Dockerfile", ".dockerignore", "requirements*.txt", "fetch_models.py", "models.sha256", ".github/workflows/publish.yml"]
+    paths: ["app/**", "Dockerfile", ".dockerignore", "requirements*.txt", "fetch_models.py", "models.sha256", "fetch_phonon.py", "phonon.files", ".github/workflows/publish.yml"]
 
 permissions:
   contents: read

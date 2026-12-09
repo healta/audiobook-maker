@@ -13,17 +13,20 @@ th { font-weight: 600; font-size: .85rem; opacity: .7 }
 td.n { white-space: nowrap; overflow-wrap: normal; font-variant-numeric: tabular-nums }
 progress { width: 7rem; vertical-align: middle; margin-right: .5rem }
 small, .none { opacity: .65 } #problem { color: #c33 }
+#switch { margin: 1rem 0 0; display: flex; flex-wrap: wrap; gap: .4rem 1rem; align-items: baseline }
+#models { display: inline-flex; flex-wrap: wrap; gap: .3rem 1rem } #switch label { white-space: nowrap } #switch input { margin: 0 .3rem 0 0 }
 @media (max-width: 40rem) { .wide { display: none } progress { width: 4rem } }
 </style>
 <h1>Audiobooks</h1>
 <div id="problem" role="status"></div>
+<form id="switch"><strong>Model for the next book:</strong><span id="models"></span><small id="note"></small></form>
 
 <h2>In progress</h2>
-<table><thead><tr><th>Book<th class="wide">Voice<th class="wide">Step<th>Progress<th>Time left</thead><tbody id="current"></tbody></table>
+<table><thead><tr><th>Book<th>Model<th class="wide">Voice<th class="wide">Step<th>Progress<th>Time left</thead><tbody id="current"></tbody></table>
 <h2>Queued <span id="queued"></span></h2>
-<table><thead><tr><th>#<th>File<th>Size</thead><tbody id="queue"></tbody></table>
+<table><thead><tr><th>#<th>File<th>Model<th>Size</thead><tbody id="queue"></tbody></table>
 <h2>Completed <span id="total"></span></h2>
-<table><thead><tr><th>Book<th>Length<th class="wide">Voice<th>Finished</thead><tbody id="done"></tbody></table>
+<table><thead><tr><th>Book<th>Model<th>Length<th class="wide">Voice<th>Finished</thead><tbody id="done"></tbody></table>
 <div id="failures" hidden>
 <h2>Could not be narrated</h2>
 <table><thead><tr><th>File<th>Reason<th class="wide">When</thead><tbody id="failed"></tbody></table>
@@ -58,7 +61,35 @@ function time(s) {
 const date = t => new Date(t * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
 const size = b => b == null ? "" : b < 1e6 ? Math.max(1, Math.round(b / 1e3)) + " kB" : (b / 1e6).toFixed(1) + " MB";
 
+// the switch: built once, then only its checked state follows the server
+let busy = false, built = "";
+function models(d) {
+  const key = JSON.stringify(d.models);
+  if (key !== built) {
+    built = key;
+    $("models").replaceChildren(...d.models.map(m => {
+      const label = document.createElement("label"), input = document.createElement("input");
+      input.type = "radio"; input.name = "model"; input.value = m.id; input.disabled = !!m.problem;
+      label.append(input, m.name + (m.problem ? " (not available)" : ""));
+      if (m.problem) label.title = m.problem;
+      return label;
+    }));
+    const off = d.models.find(m => m.problem);
+    $("note").textContent = off ? `${off.short}: ${off.problem}` : "Books already started keep their model.";
+  }
+  if (!busy) for (const input of document.querySelectorAll("#models input")) input.checked = input.value === d.model;
+}
+$("switch").addEventListener("change", async e => {
+  busy = true; $("problem").textContent = "";
+  try {
+    const r = await fetch("model", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ model: e.target.value }), signal: AbortSignal.timeout(10000) });
+    if (!r.ok) throw new Error(await r.text());
+  } catch (err) { $("problem").textContent = "The model could not be changed: " + (err.message || "no answer"); }
+  busy = false; refresh();
+});
+
 function show(d) {
+  models(d);
   const c = d.current;
   let rows = [];
   if (c) {
@@ -68,11 +99,11 @@ function show(d) {
     left.append(c.left == null ? "" : time(c.left));
     if (c.left >= 60) { at.textContent = "around " + new Date((d.time + c.left) * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }); left.append(document.createElement("br"), at); }
     const step = c.step + (c.device && c.speed ? ` on ${c.device}, ${c.speed}x` : "");
-    rows = [[cell(book(c.title, c.author)), cell(c.voice, "wide"), cell(step, "wide"), cell(p, "n"), cell(left, "n")]];
+    rows = [[cell(book(c.title, c.author)), cell(c.model, "n"), cell(c.voice, "wide"), cell(step, "wide"), cell(p, "n"), cell(left, "n")]];
   }
-  fill("current", rows, 5, "Nothing right now. Put a book into the input folder.");
-  fill("queue", d.queue.map((q, i) => [cell(i + 1, "n"), cell(q.name + (q.resumes ? " (already started)" : "")), cell(size(q.size), "n")]), 3, "No books waiting.");
-  fill("done", d.done.map(b => [cell(book(b.title, b.author)), cell(b.length, "n"), cell(b.voice, "wide"), cell(date(b.when), "n")]), 4, "No finished books yet.");
+  fill("current", rows, 6, "Nothing right now. Put a book into the input folder.");
+  fill("queue", d.queue.map((q, i) => [cell(i + 1, "n"), cell(q.name + (q.resumes ? " (already started)" : "")), cell(q.model, "n"), cell(size(q.size), "n")]), 4, "No books waiting.");
+  fill("done", d.done.map(b => [cell(book(b.title, b.author)), cell(b.model, "n"), cell(b.length, "n"), cell(b.voice, "wide"), cell(date(b.when), "n")]), 5, "No finished books yet.");
   fill("failed", d.failed.map(f => [cell(f.name), cell(f.why), cell(date(f.when), "n wide")]), 3, "");
   $("failures").hidden = !d.failed.length;
   $("queued").textContent = d.queue.length ? `(${d.queue.length})` : "";
@@ -86,7 +117,7 @@ async function refresh() {
   try {
     const r = await fetch("status.json", { cache: "no-store", signal: AbortSignal.timeout(10000) });
     if (!r.ok) throw 0;
-    show(await r.json()); $("problem").textContent = "";
+    show(await r.json()); if (!busy && $("problem").textContent.startsWith("No answer")) $("problem").textContent = "";
   } catch { $("problem").textContent = "No answer from the audiobook maker. Trying again."; }
 }
 refresh(); setInterval(refresh, 5000);

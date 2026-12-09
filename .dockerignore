@@ -4,5 +4,7 @@
 !requirements-nodeps.txt
 !fetch_models.py
 !models.sha256
+!fetch_phonon.py
+!phonon.files
 **/__pycache__
 **/*.pyc

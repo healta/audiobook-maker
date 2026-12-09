@@ -5,7 +5,8 @@ from app.clean import Normaliser, ordinal, roman_value, titlecase
 from app.readers import BookError, read_book, read_html, read_text
 from app.structure import build, looks_english
 from app.author import by_title, plain_name
-from app.job import TAG, safe_name
+from app.job import safe_name
+from app.settings import strip_tags, tags
 from app.speech import sentences
 
 N = Normaliser(["He knew the marley and ebenezer Scrooge of London.", "Marley was dead.", "It was the best of times."])
@@ -116,7 +117,9 @@ class Names(unittest.TestCase):
 
     def test_file_names(self):
         self.assertEqual(safe_name('A: B/C? "D"'), "A - B C D"); self.assertEqual(safe_name("../../x"), "x"); self.assertEqual(safe_name("..."), "Untitled")
-        self.assertEqual([m.group(1) for m in (TAG.search(x) for x in ("Emma [female]", "Emma [bm_fable]", "Emma [1815]")) if m], ["female", "bm_fable"])
+        self.assertEqual([tags(x) for x in ("Emma [female]", "Emma [bm_fable]", "Emma [1815]", "Emma [Phonon] [male]")],
+                         [dict(gender="female"), dict(voice="bm_fable", voice_model="kokoro"), {}, dict(model="phonon", gender="male")])
+        self.assertEqual([strip_tags(x) for x in ("Emma [female]", "Emma [1815] [kokoro]", "[bm_fable] Emma")], ["Emma", "Emma [1815]", "Emma"])
 
 
 if __name__ == "__main__": unittest.main()

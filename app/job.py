@@ -8,7 +8,7 @@
 """
 import errno, glob, json, logging, os, random, re, subprocess, sys, time
 import numpy as np
-from . import __version__, settings
+from . import __version__, phonon, settings
 from .author import Authors
 from .readers import BookError, read_book
 from .structure import build, looks_english, mark_title
@@ -17,7 +17,6 @@ from .speech import SR, Phonemizer, Planner, Synth, load_vocab, trim
 log = logging.getLogger("job")
 FFMPEG = os.environ.get("FFMPEG", "ffmpeg")
 HEADROOM = 0.7                              # some voices peak above full scale; the final volume is set when the book is put together
-TAG = re.compile(r"\[\s*(male|female|[ab][fm]_[a-z]+)\s*\]", re.I)
 
 
 def write_json(path, obj):
@@ -72,15 +71,22 @@ class Job:
         if os.path.exists(p): return read_json(p)
         self.progress("reading the book", force=True)
         src = os.path.join(self.dir, "source", self.state["file"]); stem = os.path.splitext(self.state["file"])[0]
-        book = build(read_book(src), TAG.sub("", stem).replace("_", " ").strip())
+        book = build(read_book(src), settings.strip_tags(stem).replace("_", " ").strip())
         if not looks_english(book): raise BookError(f"the book does not seem to be in English (language: {book.language or 'not stated'}); only English is supported")
+        model, note = self.state.get("model") or "kokoro", ""
+        if model == "phonon" and (trouble := phonon.problem()):
+            model, note = "kokoro", f"Phonon could not be used: {trouble}"; log.warning("%s; Kokoro reads this book", note)
         gender, infos = Authors(settings.read_yaml("authors.yaml"), os.path.join(settings.CONFIG, "authors-cache.json"), self.cfg["lookup_author"]).book(book.authors)
-        voice, why = self.pick_voice(stem, gender)
-        self.save(title=book.title, author=book.author, voice=voice)
-        log.info("%s by %s: %d chapters, voice %s (%s)", book.title, book.author, len(book.chapters), voice, why)
-        self.progress("working out pronunciations", force=True)
-        texts = [t for c in book.chapters for _, t in c.blocks] + [c.spoken for c in book.chapters] + [c.spoken_part for c in book.chapters] + [book.spoken_title, book.spoken_author, book.spoken_translator]
-        ph = Phonemizer(voice[0] == "b", texts, load_vocab(), settings.read_yaml("lexicon.yaml"), self.cfg["slavic_names"]); L = Planner(ph)
+        voice, why = self.pick_voice(stem, gender, model)
+        self.save(title=book.title, author=book.author, voice=voice, model=model)
+        log.info("%s by %s: %d chapters, %s, voice %s (%s)", book.title, book.author, len(book.chapters), settings.MODELS[model][1], voice, why)
+        step = "preparing the text" if model == "phonon" else "working out pronunciations"
+        self.progress(step, force=True)
+        if model == "phonon": ph = phonon.Text(settings.read_yaml("lexicon.yaml"))           # Phonon reads text; ph is what each piece gives the model
+        else:
+            texts = [t for c in book.chapters for _, t in c.blocks] + [c.spoken for c in book.chapters] + [c.spoken_part for c in book.chapters] + [book.spoken_title, book.spoken_author, book.spoken_translator]
+            ph = Phonemizer(voice[0] == "b", texts, load_vocab(), settings.read_yaml("lexicon.yaml"), self.cfg["slavic_names"])
+        L = Planner(ph)
         chapters, parts = [], len({c.group for c in book.chapters if c.group}) > 1
         for i, c in enumerate(book.chapters):
             ch = []
@@ -94,29 +100,30 @@ class Job:
                 if ch: ch[-1]["pause"] = max(ch[-1]["pause"], 1.6)
                 ch += L.say(self.cfg["outro"], 0.0)
             chapters.append(dict(title=mark_title(c, parts), chunks=ch))
-            self.progress("working out pronunciations", i + 1, len(book.chapters))
+            self.progress(step, i + 1, len(book.chapters))
         cover = ""
         if book.cover[:3] == b"\xff\xd8\xff": cover = "cover.jpg"
         elif book.cover[:8] == b"\x89PNG\r\n\x1a\n": cover = "cover.png"
         if cover:
             with open(os.path.join(self.dir, cover), "wb") as f: f.write(book.cover)
-        plan = dict(title=book.title, author=book.author, translator=book.translator, voice=voice, voice_reason=why, gender=gender, authors=infos, cover=cover, copyrighted=book.copyrighted, speed=self.cfg["speed"],
+        plan = dict(title=book.title, author=book.author, translator=book.translator, model=model, model_note=note, voice=voice, voice_reason=why, gender=gender, authors=infos, cover=cover, copyrighted=book.copyrighted, speed=self.cfg["speed"],
                     chapters=chapters, skipped=book.skipped, shrunk=book.shrunk, source_chars=book.source_chars, kept_chars=book.kept_chars, notes_removed=book.notes_removed,
-                    slavic=ph.lex.slavic, unknown=ph.lex.unknown(60), language=book.language, has_translator=bool(book.translator))
+                    slavic=model == "kokoro" and ph.lex.slavic, unknown=ph.lex.unknown(60) if model == "kokoro" else None, language=book.language, has_translator=bool(book.translator))
         if not any(c["chunks"] for c in chapters): raise BookError("nothing to read aloud was found in the book")
         write_json(p, plan)
         return plan
 
-    def pick_voice(self, stem, gender):
-        v = self.cfg["voices"]
-        if self.state.get("voice"): return self.state["voice"], "chosen earlier for this book"
-        tag = TAG.search(stem); t = tag.group(1).lower() if tag else ""
-        if t and "_" in t:
-            if t in settings.available_voices(): return t, "named in the file name"
-            raise BookError(f"the file name asks for the voice '{t}', which does not exist")
-        if t: gender = t
+    def pick_voice(self, stem, gender, model="kokoro"):
+        v = self.cfg["phonon_voices" if model == "phonon" else "voices"]
+        if self.state.get("voice") and self.state.get("model", "kokoro") == model: return self.state["voice"], "chosen earlier for this book"
+        t = settings.tags(stem)
+        if t.get("voice") and t["voice_model"] == model:
+            if model == "phonon" or t["voice"] in settings.available_voices(): return t["voice"], "named in the file name"
+            raise BookError(f"the file name asks for the voice '{t['voice']}', which does not exist")
+        if t.get("voice"): log.warning("the file name asks for %s, a %s voice; %s reads this book, so its voice is picked as usual", t["voice"], settings.MODELS[t["voice_model"]][0], settings.MODELS[model][0])
+        if t.get("gender"): gender = t["gender"]
         pool = v.get(gender) or (v["male"] + v["female"])
-        why = f"picked at random from the {gender} voices" + (" (file name)" if t else "") if v.get(gender) else "picked at random from all voices, because the author's gender is not known"
+        why = f"picked at random from the {gender} voices" + (" (file name)" if t.get("gender") else "") if v.get(gender) else "picked at random from all voices, because the author's gender is not known"
         return random.SystemRandom().choice(pool), why
 
     # ------------------------------------------------------------ 2. narrate
@@ -206,7 +213,8 @@ class Job:
         self.progress("building the audiobook file", force=True)
         out_dir = os.path.join(self.dir, "result"); os.makedirs(out_dir, exist_ok=True)
         for f in glob.glob(os.path.join(glob.escape(out_dir), "*")): os.remove(f)
-        out = os.path.join(out_dir, safe_name(plan["title"]) + ".m4b"); chs = [c for c in range(len(plan["chapters"])) if plan["chapters"][c]["chunks"]]
+        short, full = settings.MODELS[plan.get("model", "kokoro")]
+        out = os.path.join(out_dir, safe_name(plan["title"]) + f" ({short}).m4b"); chs = [c for c in range(len(plan["chapters"])) if plan["chapters"][c]["chunks"]]
         marks, pos = [], 0
         for c in chs:
             ch = plan["chapters"][c]["chunks"]; n = 0
@@ -219,7 +227,7 @@ class Job:
         r = subprocess.run([FFMPEG, "-hide_banner", "-nostats", "-f", "s16le", "-ar", str(SR), "-ac", "1", "-i", "-", "-af", "highpass=f=60,ebur128", "-f", "null", "-"], input=raw, capture_output=True)
         found = re.findall(r"I:\s+(-?[\d.]+) LUFS", r.stderr.decode("utf-8", "replace")); gain = min(20.0, self.cfg["loudness"] - float(found[-1])) if found and float(found[-1]) > -60 else 0.0
         esc = lambda s: re.sub(r"([=;#\\\n])", r"\\\1", s)
-        meta = [";FFMETADATA1", "title=" + esc(plan["title"]), "artist=" + esc(plan["author"]), "album_artist=" + esc(plan["author"]), "album=" + esc(plan["title"]), "composer=" + esc(f"AI narration (Kokoro-82M, {plan['voice']})"), "genre=Audiobook",
+        meta = [";FFMETADATA1", "title=" + esc(plan["title"]), "artist=" + esc(plan["author"]), "album_artist=" + esc(plan["author"]), "album=" + esc(plan["title"]), "composer=" + esc(f"AI narration ({full}, {plan['voice']})"), "genre=Audiobook",
                 "comment=" + esc((f"Translated by {plan['translator']}. " if plan["translator"] else "") + "Narrated by a synthetic voice.")]
         for a, b, t in marks: meta += ["[CHAPTER]", f"TIMEBASE=1/{SR}", f"START={a}", f"END={b}", "title=" + esc(t)]
         mf = os.path.join(self.dir, "meta.txt")
@@ -258,9 +266,10 @@ class Job:
     def report(self, plan, qa, ver, marks, out):
         L = [f"{plan['title']}", f"by {plan['author']}" + (f", translated by {plan['translator']}" if plan["translator"] else ""), "",
              f"Length     {hms(ver['duration'])}, {ver['chapters']} chapters, {os.path.getsize(out) / 1e6:.0f} MB",
+             f"Model      {settings.MODELS[plan.get('model', 'kokoro')][1]}" + (f" ({plan['model_note']})" if plan.get("model_note") else ""),
              f"Voice      {plan['voice']} ({plan['voice_reason']})"]
         for a in plan["authors"]: L.append(f"Author     {a['name']}: {a['gender'] or 'gender not known'} ({a['source']}" + (f", {a['id']}" if a.get("id") else "") + ")" + (f", born {a['born']}" if a.get("born") else "") + (f", died {a['died']}" if a.get("died") else ""))
-        L += [f"Made with  audiobook-maker {__version__}, Kokoro-82M, {self.state.get('device', '')}, {hms(self.state.get('synth_seconds', 0))} of narration time", "",
+        L += [f"Made with  audiobook-maker {__version__}, {settings.MODELS[plan.get('model', 'kokoro')][1]}, {self.state.get('device', '')}, {hms(self.state.get('synth_seconds', 0))} of narration time", "",
               "CHECKS", f"  Text: {100 * plan['kept_chars'] / max(plan['source_chars'], 1):.1f}% of the book's letters are narrated; the rest is listed under NOT READ.",
               f"  Audio: {qa['pieces']} pieces, {qa['redone']} redone automatically, {len(qa['odd'])} still look odd.",
               f"  File: {'; '.join(ver['problems']) if ver['problems'] else 'decodes cleanly, length and chapter marks are right'}. Peak {ver['peak']} dB.",
@@ -278,13 +287,14 @@ class Job:
         L.append("  “Public domain in the USA” (the usual Gutenberg status) does not cover other countries.")
         L += ["", "NOT READ"] + ([f"  - {w} ({n} letters)" for w, n in plan["skipped"]] or ["  - nothing beyond page furniture"])
         if plan["notes_removed"]: L.append(f"  - {plan['notes_removed']} footnote marks")
-        L += ["", "WORDS READ BY GUESSWORK (add fixes to config/lexicon.yaml)", "  " + (", ".join(f"{w} ({n})" for w, n in plan["unknown"]) or "none")]
+        if plan.get("unknown") is None: L += ["", "WORDS READ BY GUESSWORK", "  not tracked: Phonon reads every word its own way. Respellings in config/lexicon.yaml still apply."]
+        else: L += ["", "WORDS READ BY GUESSWORK (add fixes to config/lexicon.yaml)", "  " + (", ".join(f"{w} ({n})" for w, n in plan["unknown"]) or "none")]
         L += ["", "CHAPTERS"] + [f"  {hms(a / SR)} {t}" for a, _, t in marks]
         with open(os.path.join(self.dir, "result", "report.txt"), "w", encoding="utf-8") as f: f.write("\n".join(L) + "\n")
 
-    def run(self, make_synth=Synth):
+    def run(self, make_synth=None):
         plan = self.plan(); self.save(stage="narrate")
-        synth = Lazy(make_synth, self.cfg["device"])
+        synth = Lazy(make_synth or (phonon.Synth if plan.get("model") == "phonon" else Synth), self.cfg["device"])
         self.narrate(plan, synth); qa = self.check(plan, synth)
         self.save(stage="package"); out, marks, seconds, gain = self.package(plan)
         ver = self.verify(out, marks, seconds)

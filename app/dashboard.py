@@ -1,7 +1,9 @@
-"""A small read-only web page: what is being narrated, what is waiting, what is finished. Standard library only."""
+"""A small web page: what is being narrated, what is waiting, what is finished, and a switch for which voice model reads
+the next book. Standard library only."""
 import json, logging, os, re, socketserver, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from . import __version__, settings
+from urllib.parse import urlsplit
+from . import __version__, phonon, settings
 
 log = logging.getLogger("dashboard")
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -22,6 +24,9 @@ def folders(path):
     except OSError: return []
 
 
+def short(model): return settings.MODELS.get(model or "kokoro", settings.MODELS["kokoro"])[0]
+
+
 def job(folder):
     """the book being narrated"""
     st, s = load(os.path.join(folder, "job.json")), load(os.path.join(folder, "status.json"))
@@ -29,24 +34,27 @@ def job(folder):
     if left is not None:
         try: left = max(0, left - (time.time() - os.path.getmtime(os.path.join(folder, "status.json"))))
         except OSError: pass
-    return dict(title=st.get("title") or st.get("file") or os.path.basename(folder), author=st.get("author", ""), voice=st.get("voice", ""), step=str(s.get("step", "starting")).split(" (")[0],
-                percent=s.get("percent", 0), done=s.get("done", 0), total=s.get("total", 0), left=left, speed=s.get("speed"), device=str(s.get("device") or "").split(":")[0].split(" ")[0])
+    return dict(title=st.get("title") or st.get("file") or os.path.basename(folder), author=st.get("author", ""), voice=st.get("voice", ""), model=short(st.get("model")),
+                step=str(s.get("step", "starting")).split(" (")[0], percent=s.get("percent", 0), done=s.get("done", 0), total=s.get("total", 0), left=left,
+                speed=s.get("speed"), device=str(s.get("device") or "").split(":")[0].split(" ")[0])
 
 
 def report(folder):
-    """title, author, length and voice, as written in a finished book's report.txt"""
+    """title, author, model, length and voice, as written in a finished book's report.txt"""
     p = os.path.join(folder, "report.txt")
     try: m = os.stat(p).st_mtime_ns
     except OSError: return {}
     if p in seen and seen[p][0] == m: return seen[p][1]
     out = {}
     try:
-        with open(p, encoding="utf-8", errors="replace") as f: lines = [f.readline(500).strip() for _ in range(8)]
+        with open(p, encoding="utf-8", errors="replace") as f: lines = [f.readline(500).strip() for _ in range(12)]
         out["title"] = lines[0]
         for x in lines[1:]:
             if x.startswith("by ") and "author" not in out: out["author"] = x[3:].split(", translated by ")[0]
             elif r := re.match(r"Length\s+([\d:]+)", x): out["length"] = r.group(1)
             elif r := re.match(r"Voice\s+(\S+)", x): out["voice"] = r.group(1)
+            elif r := re.match(r"Model\s+(\w+)", x): out["model"] = r.group(1)
+            elif x.startswith("Made with") and "model" not in out: out["model"] = "Kokoro" if "Kokoro" in x else ""      # reports from before 1.2
     except OSError: return {}
     seen[p] = (m, out)
     return out
@@ -60,7 +68,7 @@ def finished():
         except OSError: continue
         if when is not None: out.append((when, d))
     out.sort(reverse=True)
-    return len(out), [dict(title=os.path.basename(d), author="", length="", voice="", when=when) | report(d) for when, d in out[:SHOW]]
+    return len(out), [dict(title=os.path.basename(d), author="", length="", voice="", model="", when=when) | report(d) for when, d in out[:SHOW]]
 
 
 def failed():
@@ -73,13 +81,24 @@ def failed():
     return sorted(out, key=lambda x: -x["when"])[:SHOW]
 
 
+def models():
+    trouble = phonon.problem()
+    return [dict(id=k, name=n, short=s, problem=trouble if k == "phonon" else None) for k, (s, n) in settings.MODELS.items()]
+
+
 def state(candidates, current):
     now = current()
-    waiting = [dict(name=load(os.path.join(d, "job.json")).get("file") or os.path.basename(d), size=None, resumes=True)
-               for d in folders(settings.PROGRESS) if d != now and os.path.exists(os.path.join(d, "job.json")) and os.path.isdir(os.path.join(d, "source"))]
-    waiting += [dict(name=os.path.relpath(p, settings.INPUT).replace(os.sep, "/"), size=sig[0], resumes=False) for _, p, sig in candidates()]
+    waiting = []
+    for d in folders(settings.PROGRESS):
+        if d == now or not os.path.exists(os.path.join(d, "job.json")) or not os.path.isdir(os.path.join(d, "source")): continue
+        st = load(os.path.join(d, "job.json"))
+        waiting.append(dict(name=st.get("file") or os.path.basename(d), size=None, resumes=True, model=short(st.get("model"))))
+    for _, p, sig in candidates():
+        name = os.path.relpath(p, settings.INPUT).replace(os.sep, "/")
+        waiting.append(dict(name=name, size=sig[0], resumes=False, model=short(settings.model_for(os.path.basename(p)))))
     n, done = finished()
-    return dict(version=__version__, time=time.time(), current=job(now) if now and os.path.isdir(now) else None, queue=waiting, done=done, done_total=n, failed=failed())
+    return dict(version=__version__, time=time.time(), model=settings.get_model(), models=models(),
+                current=job(now) if now and os.path.isdir(now) else None, queue=waiting, done=done, done_total=n, failed=failed())
 
 
 class Server(ThreadingHTTPServer):
@@ -115,6 +134,27 @@ def handler(get_state):
                 log.exception("the dashboard could not answer"); self.answer(500, "text/plain", b"error, see the log")
 
         do_HEAD = do_GET
+
+        def do_POST(self):
+            """the model switch. Only this page may use it: browsers send another site's request with its own Origin,
+            and a JSON body cannot be sent across sites without a preflight, which this server never answers"""
+            try:
+                if self.path.split("?")[0] != "/model": return self.answer(404, "text/plain", b"not found")
+                if self.headers.get("Content-Type", "").split(";")[0].strip().lower() != "application/json": return self.answer(415, "text/plain", b"send JSON")
+                origin = self.headers.get("Origin")
+                if origin and urlsplit(origin).netloc != self.headers.get("Host"): return self.answer(403, "text/plain", b"not from this page")
+                n = int(self.headers.get("Content-Length") or 0)
+                if not 0 < n <= 200: return self.answer(400, "text/plain", b"bad request")
+                try: m = json.loads(self.rfile.read(n)).get("model")
+                except (ValueError, AttributeError): return self.answer(400, "text/plain", b"bad request")
+                if m not in settings.MODELS: return self.answer(400, "text/plain", b"no such model")
+                if m == "phonon" and (trouble := phonon.problem()): return self.answer(409, "text/plain", trouble.encode())
+                settings.set_model(m); log.info("dashboard: the next book will be read by %s", settings.MODELS[m][1])
+                with lock: cache[0] = 0.0
+                self.answer(200, "application/json", json.dumps(dict(model=m)).encode())
+            except (BrokenPipeError, ConnectionError, TimeoutError): pass
+            except Exception:
+                log.exception("the dashboard could not change the model"); self.answer(500, "text/plain", b"error, see the log")
 
         def answer(self, code, kind, body):
             self.send_response(code)

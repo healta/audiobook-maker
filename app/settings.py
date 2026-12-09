@@ -1,5 +1,5 @@
 """Folders and settings. The config file is created with comments on first start; anything left out falls back to the defaults."""
-import logging, os, yaml
+import logging, os, re, yaml
 
 log = logging.getLogger("settings")
 DATA = os.environ.get("DATA_DIR", "/data")
@@ -8,25 +8,34 @@ OUTPUT = os.environ.get("OUTPUT_DIR") or os.path.join(DATA, "output")
 PROGRESS = os.environ.get("PROGRESS_DIR") or os.path.join(DATA, "in-progress")
 CONFIG = os.environ.get("CONFIG_DIR") or os.path.join(DATA, "config")
 
+# the voice models: id -> (short name used in file names, full name)
+MODELS = {"kokoro": ("Kokoro", "Kokoro 82M"), "phonon": ("Phonon", "Phonon 31M")}
+
 DEFAULTS = dict(
     voices=dict(male=["am_michael", "am_puck", "bm_fable"], female=["af_heart", "af_kore", "af_bella"]),
+    phonon_voices=dict(male=["Hugh", "Spencer", "Preston"], female=["Everly", "Bryony", "Hadley"]),
     speed=1.0, device="auto", lookup_author=True, slavic_names="auto",
     intro="{title}. By {author}.", intro_translator="Translated by {translator}.", outro="The end.",
     bitrate="64k", loudness=-20, scan_every=15, settle_seconds=20, keep_original=True, max_attempts=3)
+LISTS = ("voices", "phonon_voices")
 
 TEMPLATE = """\
 # Settings for the audiobook maker. Changes apply to the next book (no restart needed).
+# Which voice model reads the next book is chosen on the dashboard.
 
 # One voice from the matching list is picked at random for each book.
 # If the author is unknown, or a book has both male and female authors, all voices take part.
-voices:
+voices:               # Kokoro
   male: [am_michael, am_puck, bm_fable]
   female: [af_heart, af_kore, af_bella]
+phonon_voices:        # Phonon ('python -m app voices' lists all of them)
+  male: [Hugh, Spencer, Preston]
+  female: [Everly, Bryony, Hadley]
 
-speed: 1.0            # 0.8 slower ... 1.2 faster
-device: auto          # auto = GPU if it works, otherwise CPU. Or force: cuda / cpu
+speed: 1.0            # Kokoro only: 0.8 slower ... 1.2 faster
+device: auto          # Kokoro only: auto = GPU if it works, otherwise CPU. Or force: cuda / cpu. Phonon always uses the CPU.
 lookup_author: true   # ask Wikidata whether the author is male or female (sends only the author's name)
-slavic_names: auto    # Russian-style reading of names; auto switches it on when a book has many
+slavic_names: auto    # Kokoro only: Russian-style reading of names; auto switches it on when a book has many
 
 intro: "{title}. By {author}."
 intro_translator: "Translated by {translator}."   # added only when the book names a translator
@@ -43,9 +52,9 @@ AUTHORS_TEMPLATE = """\
 # George Sand: female
 """
 LEXICON_TEMPLATE = """\
-# Your own pronunciations. Either respell the word...
+# Your own pronunciations. Either respell the word (used by both voice models)...
 # Siobhan: Shivawn
-# ...or give Kokoro phonemes between slashes:
+# ...or give Kokoro phonemes between slashes (Kokoro only):
 # Cthulhu: /kəθˈulu/
 """
 
@@ -70,10 +79,62 @@ def read_yaml(name):
     return {}
 
 
-def available_voices():
-    from .speech import MODELS
-    try: return sorted(f[:-3] for f in os.listdir(os.path.join(MODELS, "voices")) if f.endswith(".pt"))
+def available_voices(model="kokoro"):
+    if model == "phonon":
+        from .phonon import voices
+        return sorted(voices())
+    from .speech import MODELS as DIR
+    try: return sorted(f[:-3] for f in os.listdir(os.path.join(DIR, "voices")) if f.endswith(".pt"))
     except OSError: return []
+
+
+# ------------------------------------------------------------ which model reads the next book (the dashboard's switch)
+def get_model():
+    try:
+        with open(os.path.join(CONFIG, "model.txt"), encoding="utf-8") as f: m = f.read().strip().lower()
+        return m if m in MODELS else "kokoro"
+    except OSError: return "kokoro"
+
+
+def set_model(m):
+    if m not in MODELS: raise ValueError(f"no such model: {m}")
+    p = os.path.join(CONFIG, "model.txt"); os.makedirs(CONFIG, exist_ok=True)
+    with open(p + ".tmp", "w", encoding="utf-8") as f: f.write(m + "\n")
+    os.replace(p + ".tmp", p)
+
+
+BRACKET = re.compile(r"\[\s*([^\[\]]{1,40}?)\s*\]")
+KOKORO_VOICE = re.compile(r"[ab][fm]_[a-z]+")
+
+
+def tags(name):
+    """what a file name asks for, e.g. 'Emma [female].epub', 'Emma [bm_fable].epub', 'Emma [phonon] [Hugh].epub'.
+    -> {"model", "gender", "voice"}, each only if given; brackets that mean nothing else (such as [1815]) are left alone"""
+    out, phonon = {}, None
+    for m in BRACKET.finditer(name):
+        t = m.group(1).strip(); low = t.lower()
+        if low in MODELS: out["model"] = low
+        elif low in ("male", "female"): out["gender"] = low
+        elif KOKORO_VOICE.fullmatch(low): out["voice"], out["voice_model"] = low, "kokoro"
+        else:
+            if phonon is None: phonon = {v.lower(): v for v in available_voices("phonon")}
+            if low in phonon: out["voice"], out["voice_model"] = phonon[low], "phonon"
+    return out
+
+
+def strip_tags(name):
+    """the file name without the brackets that tags() understood"""
+    known = tags(name)
+    def drop(m):
+        low = m.group(1).strip().lower()
+        return "" if low in MODELS or low in ("male", "female") or KOKORO_VOICE.fullmatch(low) or low == str(known.get("voice", "")).lower() else m.group(0)
+    return re.sub(r"\s+", " ", BRACKET.sub(drop, name)).strip()
+
+
+def model_for(name):
+    """the model that will read this file: named in the file name, implied by a voice named there, or the dashboard's choice"""
+    t = tags(name)
+    return t.get("model") or t.get("voice_model") or get_model()
 
 
 _seen = [None, None]
@@ -85,7 +146,7 @@ def load():
     try: s = os.stat(p); sig = (p, s.st_mtime_ns, s.st_size, os.environ.get("DEVICE"))
     except OSError: sig = (p, 0, 0, os.environ.get("DEVICE"))
     if _seen[0] != sig: _seen[:] = [sig, _load()]
-    return {**_seen[1], "voices": {k: list(v) for k, v in _seen[1]["voices"].items()}}
+    return {**_seen[1], **{k: {g: list(v) for g, v in _seen[1][k].items()} for k in LISTS}}
 
 
 def _load():
@@ -93,18 +154,19 @@ def _load():
     for k, v in user.items():
         if k not in DEFAULTS: log.warning("config.yaml: unknown setting '%s' ignored", k); continue
         if v is None: continue
-        if k == "voices":
-            if isinstance(v, dict): c["voices"] = {g: [str(x) for x in (v.get(g) or [])] if isinstance(v.get(g) or [], list) else [str(v[g])] for g in ("male", "female")}
+        if k in LISTS:
+            if isinstance(v, dict): c[k] = {g: [str(x) for x in (v.get(g) or [])] if isinstance(v.get(g) or [], list) else [str(v[g])] for g in ("male", "female")}
             continue
         want = type(DEFAULTS[k])
         try: c[k] = v if k == "slavic_names" or isinstance(v, want) else float(v) if want is float else int(v) if want is int else str(v) if want is str else v
         except (TypeError, ValueError): log.error("config.yaml: '%s: %s' is not valid, using %s", k, v, DEFAULTS[k])
     if os.environ.get("DEVICE"): c["device"] = os.environ["DEVICE"]
     c["speed"] = min(2.0, max(0.5, float(c["speed"])))
-    have = set(available_voices())
-    for g in ("male", "female"):
-        bad = [v for v in c["voices"][g] if have and v not in have]
-        if bad: log.error("config.yaml: no such voice: %s (see 'python -m app voices')", ", ".join(bad))
-        c["voices"][g] = [v for v in c["voices"][g] if v not in bad]
-    if not c["voices"]["male"] and not c["voices"]["female"]: c["voices"] = {k: list(v) for k, v in DEFAULTS["voices"].items()}
+    for k, model in (("voices", "kokoro"), ("phonon_voices", "phonon")):
+        have = {v.lower(): v for v in available_voices(model)}
+        for g in ("male", "female"):
+            bad = [v for v in c[k][g] if have and v.lower() not in have]
+            if bad: log.error("config.yaml: no such %s voice: %s (see 'python -m app voices')", MODELS[model][0], ", ".join(bad))
+            c[k][g] = [have.get(v.lower(), v) for v in c[k][g] if v not in bad]
+        if not c[k]["male"] and not c[k]["female"]: c[k] = {g: list(v) for g, v in DEFAULTS[k].items()}
     return c

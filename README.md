@@ -1,7 +1,7 @@
 # audiobook-maker
 
 Drop an English book into a folder and get a finished audiobook back: one `.m4b` with chapters, cover and a report.
-It runs on its own hardware with the [Kokoro-82M](https://huggingface.co/hexgrad/Kokoro-82M) voice model. Nothing is uploaded; the only thing sent anywhere is the author's name, to Wikidata, to choose a male or female voice (this can be turned off).
+It runs on its own hardware with one of two voice models: [Kokoro 82M](https://huggingface.co/hexgrad/Kokoro-82M) (GPU or CPU) or [Phonon 31M](https://huggingface.co/gradium/phonon-31m-en) (CPU). Nothing is uploaded; the only thing sent anywhere is the author's name, to Wikidata, to choose a male or female voice (this can be turned off).
 
 ## Folders
 
@@ -11,12 +11,24 @@ Everything lives in one folder, mounted as `/data`:
 |---|---|
 | `input` | Put books here: `.epub`, `.txt`, `.html`, or a `.zip` with one HTML or text file. They are picked up automatically, one at a time. |
 | `in-progress` | Temporary files. `status.txt` shows the current book, percentage and time left. Work survives restarts. |
-| `output` | `Author - Title/` with the `.m4b`, `report.txt`, the cover and the original book. Books that cannot be narrated go to `output/_failed` with the reason. |
-| `config` | `config.yaml` (voices, speed, intro...), `authors.yaml` (your corrections), `lexicon.yaml` (your pronunciations). Created on first start. |
+| `output` | `Author - Title (Kokoro)/` or `(Phonon)/` with the `.m4b`, `report.txt`, the cover and the original book. Books that cannot be narrated go to `output/_failed` with the reason. |
+| `config` | `config.yaml` (voices, speed, intro...), `authors.yaml` (your corrections), `lexicon.yaml` (your pronunciations), `model.txt` (the dashboard's model switch). Created on first start. |
+
+## Voice models
+
+| | Kokoro 82M | Phonon 31M |
+|---|---|---|
+| Runs on | the GPU if it works, otherwise the CPU | the CPU (needs AVX2, FMA and F16C; most processors since 2013 have them) |
+| Voices | 3 male, 3 female set in `config.yaml` (`voices`), 28 English in all | 3 male, 3 female set in `config.yaml` (`phonon_voices`), 25 English in all |
+| Pronunciation | its own dictionary, plus fixes for classic names and `lexicon.yaml` | its own; respellings in `lexicon.yaml` apply |
+| `speed` setting | yes | no |
+
+The switch at the top of the dashboard chooses the model for the next book that is picked up. A book already started keeps its model. A file name can also decide: `Emma [phonon].epub`, `Emma [kokoro].epub`, or a voice of either model, `Emma [bm_fable].epub` or `Emma [Hugh].epub`.
+If Phonon cannot run on the server, the switch says why and Kokoro reads the book.
 
 ## Dashboard
 
-`http://your-server:30480` lists the book in progress with the time left, the queue, and the finished books. It is a single read-only page without logins, meant for your home network: do not forward its port to the internet. Change the port in `compose.yaml` (in both places), or switch the page off with `DASHBOARD_PORT: 0` under `environment`.
+`http://your-server:30480` lists the book in progress with the time left, the queue, and the finished books, each with its model, and has the model switch. It is a single page without logins: anyone on your network can see it and flip the switch, nothing else, meant for your home network: do not forward its port to the internet. Change the port in `compose.yaml` (in both places), or switch the page off with `DASHBOARD_PORT: 0` under `environment`.
 
 ## Installing on TrueNAS (24.10 or 25.04)
 
@@ -52,7 +64,8 @@ Copy a book into `input`. That's all.
 * **Choose yourself:** put a tag in the file name, such as `Emma [female].epub` or `Emma [bm_fable].epub`.
 * **Wrong author gender:** add a line to `config/authors.yaml`.
 * **Mispronounced word:** add a line to `config/lexicon.yaml` and put the book in again.
-* **Other voices:** `docker exec audiobook-maker python -m app voices` lists them; `... sample am_onyx` writes a sample to `output`. Then edit `config.yaml`.
+* **Other voices:** `docker exec audiobook-maker python -m app voices` lists both models' voices; `... sample am_onyx` or `... sample Hugh` writes a sample to `output`. Then edit `config.yaml`.
+* **Speed of each model on your server:** `docker exec audiobook-maker python -m app check`.
 * **See what would be read, without narrating:** `docker exec audiobook-maker python -m app preview "/data/input/book.epub"`.
 
 Footnotes, page numbers, picture captions, tables of contents, Project Gutenberg's own header and licence, and similar page furniture are left out. `report.txt` lists everything that was not read.

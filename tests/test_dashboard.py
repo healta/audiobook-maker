@@ -60,7 +60,7 @@ class Dashboard(unittest.TestCase):
         r, b = get("/"); self.assertEqual(r.status, 200); self.assertIn(b"Audiobooks", b); self.assertIn("default-src 'none'", r.headers["Content-Security-Policy"])
         r, b = get("/status.json?x=1"); self.assertEqual(json.loads(b)["done"][0]["title"], "<script>alert(1)</script>"); self.assertEqual(r.headers["Content-Type"], "application/json")
         for p in ("/../config/config.yaml", "/config/config.yaml", "/app/dashboard.py", "/%2e%2e/", "/status.json/x"): self.assertEqual(get(p)[0].status, 404)
-        self.assertEqual(get("/", "HEAD")[1], b""); self.assertEqual(get("/", "POST")[0].status, 501)
+        self.assertEqual(get("/", "HEAD")[1], b""); self.assertEqual(get("/", "POST")[0].status, 404); self.assertEqual(get("/model", "PUT")[0].status, 501)
         with mock.patch.object(dashboard, "finished", side_effect=RuntimeError): time.sleep(2.1); self.assertEqual(get("/status.json")[0].status, 500)
         time.sleep(0.1); self.assertEqual(get("/status.json")[0].status, 200)
 
