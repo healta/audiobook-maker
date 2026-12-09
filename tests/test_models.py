@@ -89,14 +89,15 @@ class Text(Base):
         class Engine:
             def __init__(self, d, device): calls.append(("Engine", d, device))
             def add_voice(self, name, path): calls.append(("add_voice", name, os.path.basename(path)))
-            def __call__(self, text, voice): calls.append(("say", text, voice)); return np.zeros(2400, np.float32)
+            def many(self, texts, voice): calls.append(("say", texts, voice)); return [np.zeros(2400, np.float32) for _ in texts]
         torch = types.SimpleNamespace(cuda=types.SimpleNamespace(OutOfMemoryError=MemoryError), set_num_threads=lambda n: None)
         with mock.patch.object(phonon, "load_engine", return_value=types.SimpleNamespace(Engine=Engine)), mock.patch.dict(sys.modules, torch=torch), \
              mock.patch("app.speech.pick_device", return_value=("cpu", "CPU (test)")):
             s = phonon.Synth(); a = s("Hello there.", "hugh")
         self.assertEqual((a.dtype, a.shape, s.where), (np.float32, (2400,), "CPU (test)"))
         self.assertEqual(calls[0], ("Engine", phonon.DIR, "cpu")); self.assertIn(("add_voice", "Hugh", "YyKcxPG7iIgS3jsK.safetensors"), calls)
-        self.assertNotIn("Augustin", str(calls)); self.assertEqual(calls[-1], ("say", "Hello there.", "Hugh"))
+        self.assertNotIn("Augustin", str(calls)); self.assertEqual(calls[-1], ("say", ["Hello there."], "Hugh"))
+        self.assertEqual(len(s.many(["One.", "Two.", "Three."], "Everly")), 3); self.assertEqual(calls[-1], ("say", ["One.", "Two.", "Three."], "Everly"))
 
 
 class Jobs(Base):
@@ -113,6 +114,21 @@ class Jobs(Base):
         self.assertIn(j.pick_voice("Emma [male]", "female", "phonon")[0], ["Hugh", "Spencer", "Preston"])
         j = self.job("x.epub", model="phonon", chosen_voice="Elodie-Rose")
         self.assertEqual(j.pick_voice("Emma", "male", "phonon"), ("Elodie-Rose", "chosen on the dashboard"))
+
+    def test_phonon_reads_in_batches(self):
+        j = self.job("x.epub", model="phonon"); calls = []
+        class Batched:
+            where = "GPU (test)"
+            def many(self, texts, voice, speed=1.0):
+                calls.append(len(texts))
+                if len(texts) > 4: raise MemoryError("the GPU ran out of memory")
+                return [np.full(int(24000 * len(t) / 20), 0.1 * (i + 1), np.float32) for i, t in enumerate(texts)]
+            def __call__(self, text, voice, speed=1.0): return self.many([text], voice)[0]
+        plan = dict(title="x", voice="Hugh", speed=1.0, model="phonon", chapters=[dict(title="One", chunks=[dict(ph=f"Sentence number {i} is here.", pause=0.3, text="") for i in range(11)])])
+        from app.job import Lazy
+        with mock.patch.dict(os.environ, PHONON_BATCH="8"): j.narrate(plan, Lazy(lambda d: Batched(), "auto"))
+        self.assertEqual(calls, [8, 4, 4, 3])                # 8 was too many for the "GPU", so 4 and 4, then the last 3
+        self.assertEqual(len(os.listdir(os.path.join(j.dir, "chunks", "0000"))), 11)
 
     def test_claim_keeps_the_buttons_at_pickup(self):
         settings.set_choice(model="phonon", voice="Hugh")

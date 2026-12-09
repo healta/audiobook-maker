@@ -52,6 +52,12 @@ class Lazy:
 
     def __call__(self, *a): return self.get()(*a)
 
+    def batch(self):
+        """how many pieces the model reads in one go (Phonon: several, which keeps a GPU busy; Kokoro: one)"""
+        return int(os.environ.get("PHONON_BATCH") or 8) if hasattr(self.get(), "many") else 1
+
+    def many(self, *a): return self.get().many(*a)
+
 
 class Job:
     def __init__(self, folder):
@@ -144,12 +150,16 @@ class Job:
         for c in range(len(plan["chapters"])): os.makedirs(os.path.join(self.dir, "chunks", f"{c:04}"), exist_ok=True)
         t0, chars, left, audio = time.time(), 0, sum(len(x["ph"]) for *_, x in todo), 0.0
         if todo: log.info("narrating %d of %d pieces on %s", len(todo), total, synth.where)
-        for n, (c, j, x) in enumerate(todo):
-            w = self.speak(synth, x["ph"], plan); self.store(self.chunk_path(c, j), w)
-            chars += len(x["ph"]); audio += len(w) / SR; el = time.time() - t0
-            eta = el / chars * (left - chars)
-            self.progress(f"narrating ({plan['voice']}, {synth.where}, {audio / max(el, 1e-6):.1f}x real time)", done + n + 1, total, round(eta), speed=round(audio / max(el, 1e-6), 1), device=synth.where)
-            if (n + 1) % 200 == 0: log.info("%s: %d/%d pieces, %.1fx real time, about %s left", plan["title"], done + n + 1, total, audio / el, hms(eta))
+        size = synth.batch() if todo else 1; n = 0
+        for start in range(0, len(todo), size):
+            group = todo[start:start + size]
+            waves = self.speak_many(synth, [x["ph"] for *_, x in group], plan) if len(group) > 1 else [self.speak(synth, group[0][2]["ph"], plan)]
+            for (c, j, x), w in zip(group, waves):           # each piece is kept on its own, so a stop loses at most one batch
+                self.store(self.chunk_path(c, j), w); n += 1
+                chars += len(x["ph"]); audio += len(w) / SR; el = time.time() - t0
+                eta = el / chars * (left - chars)
+                self.progress(f"narrating ({plan['voice']}, {synth.where}, {audio / max(el, 1e-6):.1f}x real time)", done + n, total, round(eta), speed=round(audio / max(el, 1e-6), 1), device=synth.where)
+                if n % 200 == 0: log.info("%s: %d/%d pieces, %.1fx real time, about %s left", plan["title"], done + n, total, audio / el, hms(eta))
         if todo: self.save(synth_seconds=round(self.state.get("synth_seconds", 0) + time.time() - t0), device=synth.where)
 
     def speak(self, synth, ph, plan, depth=0):
@@ -157,6 +167,14 @@ class Job:
         except MemoryError:
             if depth >= 3 or len(ph) < 60: raise
             return np.concatenate([self.speak(synth, p, plan, depth + 1) for p in self.halves(ph)])
+
+    def speak_many(self, synth, phs, plan):
+        """several pieces in one batch; if the GPU runs out of memory, half the batch at a time"""
+        try: return [trim(w) for w in synth.many(phs, plan["voice"], plan["speed"])]
+        except MemoryError:
+            if len(phs) == 1: return [self.speak(synth, phs[0], plan)]
+            k = len(phs) // 2
+            return self.speak_many(synth, phs[:k], plan) + self.speak_many(synth, phs[k:], plan)
 
     @staticmethod
     def halves(ph):

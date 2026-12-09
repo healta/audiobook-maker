@@ -38,7 +38,9 @@ def record(model, make_synth=None):
         t0 = time.time()
         key = "phonon" if model == "phonon" else ("british" if voice[0] == "b" else "american")
         if key not in planners: planners[key] = Planner(phonon.Text() if model == "phonon" else Phonemizer(key == "british", [t for _, t in TEXT], load_vocab()))
-        w = np.concatenate([np.concatenate([trim(synth(c["ph"], voice)), np.zeros(int(c["pause"] * SR), np.float32)]) for c in planners[key].chunks(TEXT)])
+        chunks = planners[key].chunks(TEXT)
+        waves = synth.many([c["ph"] for c in chunks], voice) if hasattr(synth, "many") else [synth(c["ph"], voice) for c in chunks]      # Phonon: one batch
+        w = np.concatenate([np.concatenate([trim(x), np.zeros(int(c["pause"] * SR), np.float32)]) for c, x in zip(chunks, waves)])
         out = path(model, voice); os.makedirs(os.path.dirname(out), exist_ok=True); tmp = out[:-4] + ".tmp.mp3"
         subprocess.run([FFMPEG, "-y", "-loglevel", "error", "-f", "f32le", "-ar", str(SR), "-ac", "1", "-i", "-", "-af", "loudnorm=I=-18:TP=-2:LRA=11", "-ar", str(SR), "-b:a", "64k", tmp],
                        input=np.clip(w, -1, 1).astype(np.float32).tobytes(), check=True)

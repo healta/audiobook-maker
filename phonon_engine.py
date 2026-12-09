@@ -24,14 +24,21 @@ class Engine:
         self.processor = AutoProcessor.from_pretrained(model_dir)
         # float32: the GTX 10 series has no bfloat16, the dtype the weights are stored in
         self.model = GradiumPhononTTSForConditionalGeneration.from_pretrained(model_dir, dtype=torch.float32).to(device).eval()
+        # the processor loads the audio decoder on the CPU; decoding there took longer than generating on the GPU
+        self.processor.audio_tokenizer.to(device=device, dtype=torch.float32).eval()
         self.voices = {}
 
     def add_voice(self, name, path):
         self.voices[name] = load_file(path)["speaker_wavs"][0].T.float()          # (frames, 512), as the model card loads it
 
-    def __call__(self, text, voice):
-        """text -> float32 audio at 24 kHz. Long text is cut into the sentence groups the processor suggests and said in one batch."""
-        parts = [p for p in (self.processor.split_text(text) or []) if p.strip()] or [text]
+    def __call__(self, text, voice): return self.many([text], voice)[0]
+
+    def many(self, texts, voice):
+        """several texts -> float32 audio at 24 kHz each, in ONE batch: on a GPU a batch costs little more than one sentence.
+        Each text is cut into the sentence groups the processor suggests; the groups of one text are joined again."""
+        parts, owner = [], []
+        for i, text in enumerate(texts):
+            for p in [p for p in (self.processor.split_text(text) or []) if p.strip()] or [text]: parts.append(p); owner.append(i)
         conversations = [[{"role": "user", "content": [{"type": "audio"}, {"type": "text", "text": p}]}] for p in parts]
         inputs = self.processor.apply_chat_template(conversations, tokenize=True, return_dict=True, add_generation_prompt=True,
                                                     processor_kwargs={"audio_prompt_latents": [self.voices[voice]] * len(parts)}).to(self.device)
@@ -39,7 +46,9 @@ class Engine:
         with torch.inference_mode(): out = self.model.generate(**inputs)
         audio = self.processor.decode(out.audio_latents, out.audio_latents_mask)
         if isinstance(audio, torch.Tensor): audio = [audio]
-        return torch.cat([a.detach().float().cpu().reshape(-1) for a in audio[:len(parts)]]).numpy()
+        joined = [[] for _ in texts]
+        for i, a in zip(owner, audio[:len(parts)]): joined[i].append(a.detach().float().cpu().reshape(-1))
+        return [torch.cat(x).numpy() if x else np.zeros(0, np.float32) for x in joined]
 
 
 def _first_voice(model_dir):
@@ -60,6 +69,9 @@ if __name__ == "__main__":
     assert a.dtype == np.float32 and a.ndim == 1 and np.isfinite(a).all(), (a.dtype, a.shape)
     assert 3 * SR < len(a) < 30 * SR and np.abs(a).max() > 0.01, (len(a), float(np.abs(a).max()))
     if mode == "--speed":
+        where = torch.cuda.get_device_name(0) if device == "cuda" else "the CPU"
         t = time.time(); n = sum(len(e(text, name)) for _ in range(3)); x = n / SR / (time.time() - t)
-        print(f"Phonon runs on {torch.cuda.get_device_name(0) if device == 'cuda' else 'the CPU'}; speed {x:.1f}x real time (a 10-hour book takes about {10 / x:.1f} hours)")
+        print(f"Phonon runs on {where}; one piece at a time: {x:.1f}x real time")
+        e.many([text] * 8, name); t = time.time(); n = sum(len(a) for a in e.many([text] * 8, name)); x = n / SR / (time.time() - t)
+        print(f"Phonon, 8 pieces at a time (as books are read): {x:.1f}x real time (a 10-hour book takes about {10 / x:.1f} hours)")
     else: print(f"Phonon loads offline and speaks: {len(a) / SR:.1f} s of audio with the voice {name}")

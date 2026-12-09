@@ -113,8 +113,10 @@ class Synth:
             self.engine.add_voice(name, os.path.join(DIR, "voices", f"{v['voice_id']}.safetensors")); self.names[name.lower()] = name
         log.info("Phonon ready on %s in %.1f s", self.where, time.time() - t0)
 
-    def __call__(self, text, voice, speed=1.0):
-        """speed is a Kokoro setting and is not used here"""
-        try: return self.engine(text, self.names.get(voice.lower(), voice))
+    def __call__(self, text, voice, speed=1.0): return self.many([text], voice, speed)[0]
+
+    def many(self, texts, voice, speed=1.0):
+        """several pieces in one batch (much faster on a GPU than one by one). speed is a Kokoro setting and is not used here"""
+        try: return self.engine.many(texts, self.names.get(voice.lower(), voice))
         except self.torch.cuda.OutOfMemoryError:
             self.torch.cuda.empty_cache(); raise MemoryError("the GPU ran out of memory")
